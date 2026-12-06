@@ -263,3 +263,9 @@ Settings > About.
 `out/BOOT-dream2lte-fts3.img` (SHA-256 `a49b5fba...9c11`, same loader and
 cmdline as `fts2`) was written to `by-name/BOOT` (`sda7`) from TWRP and the
 16 789 520-byte readback prefix matched exactly. Awaiting the row-tap check.
+
+### MILESTONE: touch alignment fixed (2026-12-06)
+
+`fts3` boots and touch is exact over the whole 1440x2960 panel: no vertical
+offset at the top or the bottom, home swipe and notification shade behave.
+The fix is the 1080x1920 grid mapping described above; X was already correct.
