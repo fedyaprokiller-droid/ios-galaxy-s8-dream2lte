@@ -1,0 +1,235 @@
+# Galaxy S8+ (SM-G955F, dream2lte) port — progress
+
+Derivative of the Galaxy S8 port (`Floppikrob/ios-galaxy-s8`, branch `s8-dreamlte`).
+Both phones are Exynos 8895 (4x Cortex-A53 + 4x Mongoose M2), UFS 2.1, GIC-400,
+26 MHz timer, 1440x2960 panel, Samsung S-Boot handoff. They differ in the touch
+controller (S8: S6SY761; S8+: ST FingerTipS), the panel variant and the battery
+(3500 vs 3000 mAh).
+
+Observations on the phone are kept apart from plans.
+
+## Boot result: XNU runs on the S8+ (2026-12-05)
+
+Flashed `out/BOOT-dream2lte.img` (loader 58864 B + 16.5 MB payload, One UI 8
+DTBH reused) into `by-name/BOOT` in TWRP and rebooted. The screen shows:
+
+```
+Darwin Kernel Version 22.6.0 ... RELEASE_ARM64_T8010
+Kernel is configured to run in single CPU mode. SMP is disabled.
+...
+iBoot version: dream2lte-entry
+pmap_policy_init for vanguard
+policy loaded: Guarded mode policy (vanguard)
+Trust caches unavailable (img4/RMFI not installed)
+Waiting on <dict ... IOProviderClass ... IOMedia ... Content Mask ... Apple_HFS>
+```
+
+So the loader, the S8 kernel artifact, the ADT and the framebuffer console all
+work on dream2lte. It stops where expected: no iOS root filesystem, so XNU
+waits for an Apple_HFS IOMedia. Touch reports `TS TOUCH: no S6SY761` (the S8+
+has ST FTS) but that does not affect the console.
+
+Recovery: stock BOOT saved at `s8plus-facts/twrp/BOOT-stock-dream2lte.img`
+and `/sdcard/BOOT-stock-dream2lte.img`; EFS at `EFS-dream2lte.img`
+(20 MiB, sha256 `0b535571...cecda38c`). Flash the stock BOOT back to return to
+the previous (One UI 8) Android.
+
+## Hardware facts measured on the phone (2026-11-08)
+
+G955F, Pixel Experience 13 (Android 13), bootloader `G955FXXUCDZE7`,
+`androidboot.verifiedbootstate=orange` (bootloader unlocked, Knox tripped).
+Read from `/proc/device-tree`, `/proc/partitions`, `/dev/block/by-name`,
+`/sys/class/*` over adb; no root.
+
+| Fact | Measured on the G955F | vs dreamlte |
+| --- | --- | --- |
+| Framebuffer | `s3cfb.bootloaderfb=0xcc000000` in `/chosen/bootargs` | **identical** |
+| Panel | 1440x2960, `lcdtype=0x911013`, DECON_F `0x12860000`, `samsung,exynos8895-decon`, `trig_mode=0`, `psr_mode=2` | same DECON; panel variant differs |
+| RAM | `androidboot.dram_info=01,12,00,4G` → 4 GiB | same |
+| BOOT | `sda7`, 40960 KiB | **identical** |
+| USERDATA | **`sda28`**, 53032428 KiB (~50.6 GiB) | **differs**: the S8 doc's `sda24` is OMR here |
+| Other | EFS `sda3`, RECOVERY `sda8`, SYSTEM `sda17`, VENDOR `sda19`, PRODUCT `sda18`, CACHE `sda22`, HIDDEN `sda23` | numbers match Samsung's universal8895 layout |
+| UFS | `ufs@0x11120000`: reg `0x11120000/0x200`, `0x11121100/0x200`, ... | **identical** to the ADT node |
+| Touch | `stm,fts_touch` (ST FingerTipS) on `hsi2c@108E0000` at **`0x49`**, fw `stm/fts_cd568_dream2.fw`, project `Dream2G955`, max 1439x2959, IRQ gpio `0x63` | **differs**: S8 is Samsung S6SY761 at `0x48` |
+| Keys | power GPA2-4 (code 116), vol down GPA0-4 (114), vol up GPA0-3 (115), Bixby GPA0-6 (703) | **identical pins** |
+| Battery | MAX77865 gauge, `CHARGE_FULL=3500000` µAh = 3500 mAh | same gauge, different capacity |
+| PMIC | S2MPS17 rails (`vdd_ddi_1p6/1p8/3p0`, `tsp_io`, `tsp_avdd`, `vdd_ldo*`, `lldo`, `mldo`) + S2MPB02 | same family |
+| Ramoops | not in the running DT (Samsung logs through `sec_debug`); TWRP's own reserved-memory | **VERIFY in TWRP** |
+
+The device serial is deliberately not used anywhere; keep it out of commits and
+issues.
+
+### Consequences
+
+- The S8 loader needs **no change** to its framebuffer, UFS, CPU, GIC, timer or
+  key code: the addresses are the same.
+- The **touch driver must be rewritten** for ST FingerTipS: different I2C
+  address (`0x49`), different protocol, and it needs `fts_cd568_dream2.fw`.
+  This does not block the first boot: the lock screen needs no touch.
+- `docs/s8-install.md`'s `sda24` would write to **OMR** on this phone, not
+  USERDATA. Any flash command must use `by-name/USERDATA` (`sda28`).
+
+Kernel node names (`dreamlte-ufs`, `dreamlte-display`, `dreamlte`) stay: the
+A5XELTE machine config looks them up by those names. The `dream2lte` names are
+added to the same compatible lists, not substituted.
+
+## Changes made (not yet built on CI, not yet run)
+
+- `shim/dreamlte/board.h` — board facts for both phones, `DREAM2LTE` selects
+  the S8+ identity; `loader.c` takes them from there. `BOARD_TOUCH_PROBE` is 0
+  for the S8+ (the S6SY761 probe would address the wrong chip).
+- `shim/dreamlte/build.sh` — `BOARD=dream2lte` adds `-DDREAM2LTE`; `CROSS=`
+  allows a non-Linux cross prefix (e.g. `aarch64-none-elf-` on Windows).
+- `tools/mkadt_dreamlte.py` — `--device dreamlte|dream2lte`; verified locally:
+  the dream2lte ADT is 9620 bytes vs 9576, the 44 extra bytes are the two
+  `samsung,dream2lte*` strings. Node layout otherwise identical.
+- `tools/dreamlte/make-boot.sh` — `--device` flag, per-device ADT/payload names.
+- `tools/dreamlte/apply-dreamlte.py` — `--device` flag; defines `DREAM2LTE`
+  and the 3500 mAh battery in `A5XELTE.h` / `SweetBattery.cpp`.
+
+## Known blockers
+
+1. **Touch is a different chip.** ST FingerTipS (`stm,fts_touch`, 0x49) instead
+   of the S8's S6SY761 (0x48). A driver has to be written before touch works.
+   Not a blocker for the first console or the lock screen.
+2. **Donor ADT missing.** `mkadt_dreamlte.py` warns
+   `research/ipsw-x/d22ap.adt missing, no /product node`: the iPhone X ADT
+   template comes out of the IPSW. Enough for a loader/console bring-up, not
+   for SpringBoard.
+3. **Stock BOOT.img** — `dreamlte_mkboot.py` reuses the stock header and the
+   DTBH section; it must be pulled from this phone (`sda7`) in TWRP, since
+   Android without root cannot read the block device.
+4. **Ramoops addresses** — the loader writes its log to `0x92080000` /
+   `0x92180000`; whether TWRP for dream2lte reserves the same zones is only
+   visible from inside TWRP (`/proc/device-tree/reserved-memory`,
+   `/sys/fs/pstore`).
+5. **Toolchain** — solved locally: ARM GNU Toolchain 14.3.rel1 (mingw,
+   `aarch64-none-elf`) extracted to `E:\hakios\toolchain\`; build with
+   `CROSS=aarch64-none-elf-`. `.github/workflows/shim.yml` exists as a CI
+   fallback but is not needed.
+
+## Build artifacts produced locally (2026-12-05)
+
+- `shim/dreamlte/out/Image` — **58864 bytes**, banner
+  `S8LOADER BEGIN  (ios-s8 dream2lte XNU loader)`, no stray `dreamlte`.
+- `out/dream2lte.adt` — **9620 bytes**, `--device dream2lte`.
+- `out/payload.bin` — **16497328 bytes** from `kernel.development.a5xelte`
+  (SHA256 `c41a52f6…fb951e`), `fixups: 0` (no rebase), entry
+  `0xfffffff007424488`, phys base `0xfffffff006000000`, `kernel_end`
+  `0xfffffff0088ac000`. cmdline: `debug=0xc serial=3 cpus=1 keepsyms=1
+  -enable_kprintf_spam -noprogress wdt=-1 wdt_test=no_user_checkin
+  a5touchprobe=0`.
+
+Everything except the final BOOT pack is built. The pack needs the phone's
+stock BOOT.img (header + DTBH) from `sda7`.
+
+## Next concrete action
+
+Boot TWRP once and run `collect-boot-twrp.ps1` (pulls stock BOOT, dumps
+reserved-memory and pstore). Then pack and flash:
+
+```
+cd shim/dreamlte
+BOARD=dream2lte CROSS=aarch64-none-elf- bash build.sh \
+    ../../s8plus-facts/twrp/BOOT-stock-dream2lte.img \
+    ../../out/payload.bin ../../out/BOOT-dream2lte.img
+```
+
+then `dd` it to `/dev/block/by-name/BOOT` in TWRP and reboot. No kernel
+rebuild is needed for the first console.
+
+## iOS attempt: rootfs + iOS BOOT (2026-12-05, in progress)
+
+Goal: real iOS 16.7.16 userland on the S8+, not only the XNU console.
+
+- IPSW `iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw` downloaded from
+  Apple, 6,171,035,648 bytes, SHA-256 `ece1194f...65568fb` (matches the
+  release). The local Apple CDN edge (95.161.252.16) was throttled to
+  ~58 KB/s; forcing the US edge `17.253.39.133` gave ~21 MB/s.
+- `research/ipsw-x/d22ap.adt` (186,084 bytes) extracted from the IPSW with
+  `E:\ASoftware\tools\ipsw-devicetree.py` (Apple artifact, git-ignored).
+- `out/dream2lte.adt` rebuilt with `--canvas 1440x2960 --device dream2lte`:
+  **12,304 bytes**, now with the real D22AP `/product` node (was 9,620 and
+  warned "missing /product").
+- `out/payload-ios.bin` 16,500,000 bytes; `out/BOOT-dream2lte-ios.img`
+  16,791,568 bytes, SHA-256 `7e462e64...b19aad`. cmdline:
+  `rd=ufsroot0 ufsroot=USERDATA ufsrw=1 rootrw=1 sweetfb_native=1
+  a5fb_noconsole=1 ignition_level=1 launchd_unsecure_cache=1 cpus=1
+  wdt=-1 wdt_test=no_user_checkin a5touchprobe=0`.
+- Rootfs: `E:\hakios\ios16-root.img`, built by the ASoftware helper VM
+  (`installer/helper/out` Image.gz+initrd.gz) under QEMU TCG, no WSL and no
+  reboot. The helper runs `mkiosroot.sh` + `sweet-root-tweaks.py` on the
+  IPSW's OS/SystemOS/AppOS, so the image already has the Setup bypass,
+  activation data ark, launchd job fixes, logd stores and keybag. Built
+  **raw** (patched `E:\hakios\Build-iOSDisk-raw.ps1`) to avoid a qcow2->raw
+  second copy on the full E: drive.
+- Flashed 2026-12-05: `ios16-root.img` -> `by-name/USERDATA` (`sda28`) with
+  `chunk-manifest.py` + `flash-chunks.ps1`: all 512 chunks (374 with data,
+  11.7 GiB) written and SHA-256 verified; the volume header at offset 1024
+  reads `48 58 00 05` (HFSX v5). `BOOT-dream2lte-ios.img` -> `by-name/BOOT`
+  (`sda7`): readback SHA-256 `7e462e64...b19aad` matches, first bytes
+  `ANDROID!`. Rebooted at 23:09 to boot iOS.
+- Recovery: `s8plus-facts/twrp/BOOT-stock-dream2lte.img` (SHA-256
+  `80003ceb...1bd1250`) via `dd` to `by-name/BOOT`, then TWRP Format Data
+  to recreate Android userdata. SYSTEM, EFS and recovery were not touched.
+
+### Boot 2: corrected cmdline (2026-12-05 23:33)
+
+The first boot used a short cmdline (no `a5fb_keep_on`, no
+`unentitled_ios_sim_launch`): the panel went black after 2-3 s of console
+text. The disk log ring was all zero (kernel never reached the UFS log
+thread), and the pmsg zone had been overwritten by TWRP, so boot 1 is
+undiagnosable beyond that.
+
+`out/BOOT-dream2lte-ios2.img` (SHA-256 `49765c7e...f1bb75`) was flashed to
+`by-name/BOOT` (`sda7`) with a byte-for-byte readback check, then rebooted.
+Cmdline now matches `docs/s8-install.md`:
+
+```
+debug=0xc serial=3 cpus=1 keepsyms=1 -enable_kprintf_spam -noprogress
+rd=ufsroot0 ufsroot=USERDATA unentitled_ios_sim_launch=1 ignition_level=1
+wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1
+a5touchprobe=0 a5fb_keep_on=1 a5fb_noconsole=1 sweetfb_native=1
+```
+
+Observed: XNU console text (screen does not turn off) and then the Apple
+logo. Waiting for SpringBoard/lock screen (~15 min on one CPU).
+
+### MILESTONE: iOS 16 lock screen and home screen on the S8+ (2026-12-06)
+
+The `ios2` boot reached the iOS 16.7.16 lock screen (red wallpaper, clock,
+flashlight, home bar) and then the SpringBoard home screen (Photos, App Store,
+Settings, Phone, Safari, Messages, dock, Search). So on dream2lte the whole
+chain works: loader -> XNU -> HFSX rootfs on USERDATA -> launchd -> backboardd
+-> SpringBoard -> panel. The `a5fb_keep_on=1` boot arg is what keeps the panel
+alive; without it the screen went black after the first console lines.
+
+Touch input is alive through the ST FingerTipS driver but very slow: unlocking
+took about 4 minutes. This matches the SWEET finding that input latency is
+CPU-bound at `cpus=1` ("input latency ~1 min with 1 CPU -> SMP via PSCI" in
+`NOTES.md`). The doc's cmdline uses `cpus=4`; SMP has not yet been tried on
+dream2lte, so that is the next experiment.
+
+Cosmetic noise on screen: console lines such as `identityservicesd(53):
+mprov_create: 1` and `_nexus_register` are still drawn at the bottom (the
+loader/early console text), and the two home-screen widgets show
+"Waiting...". Neither blocks the UI.
+
+### Boot 3: cpus=4 (SMP) works (2026-12-06 00:16)
+
+`out/BOOT-dream2lte-ios3-smp.img` (SHA-256 `79145fd8...6b8e30`) is the same
+image as `ios2` with the payload cmdline byte changed from `cpus=1` to
+`cpus=4` and the boot-header SHA1 digest recomputed (the payload sits in the
+"ramdisk" region, offset 61440; the cpus digit is at 61536). Flashed to
+`by-name/BOOT` and verified byte-for-byte.
+
+Observed: the console scrolls about 3-4x faster, the Apple logo appears after
+~1.5 min (was ~15 min), and the lock screen comes up in about 2-3 min total.
+So PSCI SMP starts the four A53 cores on dream2lte with `cpus=4` (the doc's
+value); `cpus=1` is no longer needed for stability.
+
+Touch still feels very slow in the UI, so the remaining latency is not simply
+"one CPU". Candidates: the S8 S6SY761 driver at 0x48 vs the S8+ ST FTS at
+0x49 (which driver is actually feeding events), the 10 Hz default present
+rate (`sweetfb_hz`), and GPU-less software rendering of a 1125x2436 UI on
+A53 cores. The console text and the on-disk log ring are the next evidence.

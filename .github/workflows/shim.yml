@@ -1,0 +1,51 @@
+name: shim
+
+# Builds the Exynos 8895 bare-metal loader for both boards on a free Ubuntu
+# runner, so no aarch64 cross toolchain is needed on a Windows build PC.
+# Produces out/Image per board; tools/dreamlte/make-boot.sh packs it with the
+# phone's stock header and the ADT/payload from tools/mkpayload.py.
+
+on:
+  workflow_dispatch:
+    inputs:
+      board:
+        description: dreamlte (S8) or dream2lte (S8+)
+        default: dream2lte
+  push:
+    branches: [main]
+    paths:
+      - "shim/**"
+      - ".github/workflows/shim.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [dreamlte, dream2lte]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+          aarch64-linux-gnu-gcc --version | head -1
+
+      - name: Build loader
+        env:
+          BOARD: ${{ matrix.board }}
+        run: bash shim/dreamlte/build.sh
+
+      - name: Show what was built
+        run: |
+          ls -l shim/dreamlte/out/Image
+          aarch64-linux-gnu-objdump -f shim/dreamlte/out/Image || true
+          strings shim/dreamlte/out/Image | grep -i "S8LOADER BEGIN" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loader-${{ matrix.board }}
+          path: shim/dreamlte/out/Image
+          if-no-files-found: error
