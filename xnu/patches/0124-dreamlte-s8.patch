@@ -1625,7 +1625,7 @@ diff --git pexpert/pexpert/arm64/A5XELTE.h pexpert/pexpert/arm64/A5XELTE.h
 index e6718d4..b6f812d 100644
 --- a/pexpert/pexpert/arm64/A5XELTE.h
 +++ b/pexpert/pexpert/arm64/A5XELTE.h
-@@ -24,6 +24,43 @@
+@@ -24,6 +24,44 @@
  #define HAS_GIC_V3                    0
  #define A5XELTE_VTIMER_INTID         27
  
@@ -1635,6 +1635,7 @@ index e6718d4..b6f812d 100644
 + * cluster as the A5; the board facts that differ are below.
 + */
 +#define DREAMLTE                      1
++#define DREAM2LTE                     1
 +#if defined(DREAMLTE)
 +#define A5_FB_PHYS                    0xcc000000  /* s3cfb.bootloaderfb */
 +#define A5_FB_WIDTH                   1440
