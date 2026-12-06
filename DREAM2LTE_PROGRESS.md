@@ -233,3 +233,29 @@ Touch still feels very slow in the UI, so the remaining latency is not simply
 0x49 (which driver is actually feeding events), the 10 Hz default present
 rate (`sweetfb_hz`), and GPU-less software rendering of a 1125x2436 UI on
 A53 cores. The console text and the on-disk log ring are the next evidence.
+
+### FTS touch works; vertical offset root cause (2026-12-06)
+
+Kernel run 47623291947 (`macos-15`, SHA-256 `e684f21a...c2c7`) boots with the
+ST FingerTipS driver at `0x49`. Unlocking, the notification shade, taps and
+swipes all work, so the loader's bus/clock/pin setup and the FTS event parser
+are correct.
+
+Symptom: taps in the very top area (navigation bar, back/About/Settings) land
+correctly, but the error grows toward the bottom of the panel.
+
+Cause: this build defines `ARM64_BOARD_CONFIG_A5XELTE` (`makedefs/MakeInc.def`
+line 65), so `SweetHIDTouch::start` selects the A5XELTE touch grid **1080x1920**
+(`0118-a5xelte-home-hid-display-probe.patch`). The FTS path added by `0124`
+mapped the 1440x2960 panel to **1080x2400** instead. Normalized Y was therefore
+`y * (2400/2960) / 1920 = 1.25 * y`: zero error at the top, +25 % at the
+bottom, and raw y >= 2367 clamped to the last row. X already matched (1080
+grid), which is why only vertical was affected.
+
+Fix: keep the driver and SweetHID on one grid. `s8fts_report()` now emits
+`y * 1920 / 2960` in the native path; the centered fallback adds the 2436
+window offset back before scaling, so it stays correct if that mode returns.
+No SweetHID or framebuffer change.
+
+Next: rebuild through `xnu.yml`, repack BOOT, flash, and re-check row taps in
+Settings > About.

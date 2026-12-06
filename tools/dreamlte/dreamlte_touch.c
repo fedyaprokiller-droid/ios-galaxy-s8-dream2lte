@@ -13,7 +13,7 @@
  *   0x80 READ_INFO (8 bytes), 0x84 READ_STATUS (4), 0x85 READ_ONE_EVENT (8),
  *   0x90 SLEEP_IN, 0x91 SLEEP_OUT, 0x93 MS_MT_SENSE_ON, 0xa1 CLEAR_EVENT_STACK.
  * Samsung's dream2lte DT says max_coords = <1439 2959>, so event X/Y are
- * already panel pixels; scale them to SweetHIDTouch's 1080x2400 grid.
+ * already panel pixels; scale them to SweetHIDTouch's 1080x1920 grid (A5XELTE build).
  *
  * Battery: MAX77865 on hsi2c_32 (USI13 second HSI2C, 0x10970000), fuel
  * gauge 0x36 and charger 0x69 (Samsung max77865_fuelgauge.c/_charger.c).
@@ -174,15 +174,15 @@ s8fts_report(const uint8_t *ev)
 	if (s8ts_native) {
 		/* iOS sees the whole 1440x2960 panel. */
 		x = x * 1080 / 1440;
-		y = y * 2400 / 2960;
+		y = y * 1920 / 2960;
 	} else {
 		/* iPhone X 1125x2436 is shown centered on the panel. */
 		int px = (int)x - (1440 - 1125) / 2;
 		int py = (int)y - (2960 - 2436) / 2;
 		px = px < 0 ? 0 : (px > 1124 ? 1124 : px);
 		py = py < 0 ? 0 : (py > 2435 ? 2435 : py);
-		x = (unsigned)px * 1080 / 1125;
-		y = (unsigned)py * 2400 / 2436;
+		x = (unsigned)(px + (1440 - 1125) / 2) * 1080 / 1440;
+		y = (unsigned)(py + (2960 - 2436) / 2) * 1920 / 2960;
 	}
 	if (!s8ts_down[tid]) {
 		printf("S8 TOUCH: down id=%u x=%u y=%u\n", tid, x, y);
