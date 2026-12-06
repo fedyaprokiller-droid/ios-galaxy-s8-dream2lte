@@ -259,3 +259,7 @@ No SweetHID or framebuffer change.
 
 Next: rebuild through `xnu.yml`, repack BOOT, flash, and re-check row taps in
 Settings > About.
+
+`out/BOOT-dream2lte-fts3.img` (SHA-256 `a49b5fba...9c11`, same loader and
+cmdline as `fts2`) was written to `by-name/BOOT` (`sda7`) from TWRP and the
+16 789 520-byte readback prefix matched exactly. Awaiting the row-tap check.
