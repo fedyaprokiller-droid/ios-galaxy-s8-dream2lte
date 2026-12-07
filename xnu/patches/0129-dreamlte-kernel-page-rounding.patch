@@ -1,0 +1,178 @@
+diff --git a/osfmk/arm/io_map.c b/osfmk/arm/io_map.c
+--- a/osfmk/arm/io_map.c
++++ b/osfmk/arm/io_map.c
+@@ -92,17 +92,17 @@ io_map(
+ 	vm_prot_t               prot,
+ 	bool                    unmappable)
+ {
+-	vm_offset_t start_offset = phys_addr - trunc_page(phys_addr);
+-	vm_offset_t alloc_size   = round_page(size + start_offset);
++	vm_offset_t start_offset = phys_addr - trunc_page_size(phys_addr);
++	vm_offset_t alloc_size   = round_page_size(size + start_offset);
+ 	vm_offset_t start;
+ 
+-	phys_addr = trunc_page(phys_addr);
++	phys_addr = trunc_page_size(phys_addr);
+ 
+ 	if (startup_phase < STARTUP_SUB_KMEM) {
+ 		/*
+ 		 * VM is not initialized.  Grab memory.
+ 		 */
+-		start = round_page(virtual_space_start);
++		start = round_page_size(virtual_space_start);
+ 		/* Reserve what the mapping actually consumes, not just size. */
+ 		virtual_space_start = start + alloc_size;
+ 
+@@ -131,13 +131,13 @@ io_map(
+ 		 * kmem_alloc() only aligns to the VM map page size, which stays
+ 		 * at the 4 KiB hardware page in the mixed 16K/4K (>1 GiB)
+ 		 * configuration.  pmap_map() installs PAGE_SIZE (16 KiB) PTE
+-		 * groups, so round the returned VA up to a software page.  One
++		 * groups, so round the returned VA up to a kernel page.  One
+ 		 * extra page keeps the rounded mapping inside the allocation.
+ 		 */
+ 		kmem_alloc(unmappable ? kernel_map : io_submap,
+ 		    &alloc_start, alloc_size + PAGE_SIZE, kmaflags,
+ 		    VM_KERN_MEMORY_IOKIT);
+-		start = round_page(alloc_start);
++		start = round_page_size(alloc_start);
+ 		pmap_map(start, phys_addr, phys_addr + alloc_size, prot, flags);
+ 	}
+ 	return start + start_offset;
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -2221,7 +2221,7 @@ pmap_bootstrap(
+ 	const pmap_paddr_t pmap_struct_start = avail_start;
+ 
+ 	asid_bitmap = (bitmap_t*)phystokv(avail_start);
+-	avail_start = round_page(avail_start + asid_table_size);
++	avail_start = round_page_size(avail_start + asid_table_size);
+ 
+ 	memset((char *)phystokv(pmap_struct_start), 0, avail_start - pmap_struct_start);
+ 
+@@ -2246,7 +2246,7 @@ pmap_bootstrap(
+ 	 * only guarantees the hardware page size, so never trust vstart.
+ 	 */
+ 	if (PAGE_SIZE > ARM_PGBYTES) {
+-		vstart = round_page(vstart);
++		vstart = round_page_size(vstart);
+ 	}
+ 
+ 	virtual_space_start = vstart;
+@@ -2301,7 +2301,7 @@ pmap_bootstrap(
+ 	 * code might not perform any alignment before allocating page tables so
+ 	 * this is important.
+ 	 */
+-	avail_start = round_page(avail_start);
++	avail_start = round_page_size(avail_start);
+ }
+ 
+ #if XNU_MONITOR
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1894,7 +1894,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	 * PAGE_SIZE aligned.
+ 	 */
+ 	if (PAGE_SIZE > ARM_PGBYTES) {
+-		args->topOfKernelData = round_page(args->topOfKernelData);
++		args->topOfKernelData = round_page_size(args->topOfKernelData);
+ 	}
+ 
+ 	mem_actual = args->memSizeActual ? args->memSizeActual : mem_size;
+diff --git a/osfmk/mach/arm/vm_param.h b/osfmk/mach/arm/vm_param.h
+--- a/osfmk/mach/arm/vm_param.h
++++ b/osfmk/mach/arm/vm_param.h
+@@ -72,6 +72,15 @@ extern int PAGE_SHIFT_CONST;
+ #define PAGE_SIZE               (1 << PAGE_SHIFT)
+ #define PAGE_MASK               (PAGE_SIZE-1)
+ 
++/*
++ * round_page()/trunc_page() round to vm_page_size, the advertised user page
++ * size.  In the mixed page-size configuration used above 1 GiB (16 KiB
++ * software page, 4 KiB user page) that is not the size the pmap uses to back
++ * kernel virtual addresses, so kernel VA must be rounded with these instead.
++ */
++#define round_page_size(x)      (((x) + PAGE_MASK) & ~PAGE_MASK)
++#define trunc_page_size(x)      ((x) & ~PAGE_MASK)
++
+ #define VM_PAGE_SIZE            PAGE_SIZE
+ 
+ #define machine_ptob(x)         ((x) << PAGE_SHIFT)
+diff --git a/osfmk/vm/vm_resident.c b/osfmk/vm/vm_resident.c
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -1194,8 +1194,8 @@ vm_page_bootstrap(
+ 	kprintf("A5 vm: vm_page_bootstrap -> pmap_startup\n");
+ #endif
+ 	pmap_startup(&virtual_space_start, &virtual_space_end);
+-	virtual_space_start = round_page(virtual_space_start);
+-	virtual_space_end = trunc_page(virtual_space_end);
++	virtual_space_start = round_page_size(virtual_space_start);
++	virtual_space_end = trunc_page_size(virtual_space_end);
+ 
+ 	*startp = virtual_space_start;
+ 	*endp = virtual_space_end;
+@@ -1246,6 +1246,14 @@ pmap_steal_memory_internal(
+ 	 */
+ 	size = (size + sizeof(void *) - 1) & ~(sizeof(void *) - 1);
+ 
++	/*
++	 * The pmap backs kernel VA with PAGE_SIZE (16 KiB) PTE groups even when
++	 * the advertised user page size, and therefore round_page(), is smaller.
++	 * Reserve whole kernel pages so that the VA cursor handed to later
++	 * allocations stays PAGE_SIZE aligned.
++	 */
++	size = round_page_size(size);
++
+ 	/*
+ 	 * Alignment defaults to word size if not specified.
+ 	 */
+@@ -1265,8 +1273,8 @@ pmap_steal_memory_internal(
+ 	 */
+ 	if (virtual_space_start == virtual_space_end) {
+ 		pmap_virtual_space(&virtual_space_start, &virtual_space_end);
+-		virtual_space_start = round_page(virtual_space_start);
+-		virtual_space_end = trunc_page(virtual_space_end);
++		virtual_space_start = round_page_size(virtual_space_start);
++		virtual_space_end = trunc_page_size(virtual_space_end);
+ 
+ #if defined(__x86_64__)
+ 		/*
+@@ -1295,7 +1303,7 @@ pmap_steal_memory_internal(
+ 	/*
+ 	 * Allocate and map physical pages to back the new virtual space.
+ 	 */
+-	map_addr = round_page(addr);
++	map_addr = round_page_size(addr);
+ 	while (map_addr < addr + size) {
+ #if defined(__x86_64__)
+ 		/*
+@@ -1416,7 +1424,7 @@ pmap_startup(
+ 	 * 6 bits of the pointer)
+ 	 */
+ 	if (virtual_space_start != virtual_space_end) {
+-		virtual_space_start = round_page(virtual_space_start);
++		virtual_space_start = round_page_size(virtual_space_start);
+ 	}
+ #endif
+ 
+@@ -1437,7 +1445,7 @@ pmap_startup(
+ #else /* defined(__arm64__) */
+ 	mem_sz = pmap_free_pages() * (uint64_t)PAGE_SIZE;
+ #endif /* defined(__arm64__) */
+-	mem_sz += round_page(virtual_space_start) - virtual_space_start;        /* Account for any slop */
++	mem_sz += round_page_size(virtual_space_start) - virtual_space_start;  /* Account for any slop */
+ 	npages = (uint_t)(mem_sz / (PAGE_SIZE + sizeof(*vm_pages)));    /* scaled to include the vm_page_ts */
+ 
+ 
+@@ -1618,7 +1626,7 @@ pmap_startup(
+ 	 * We have to re-align virtual_space_start,
+ 	 * because pmap_steal_memory has been using it.
+ 	 */
+-	virtual_space_start = round_page(virtual_space_start);
++	virtual_space_start = round_page_size(virtual_space_start);
+ 	*startp = virtual_space_start;
+ 	*endp = virtual_space_end;
+ }
