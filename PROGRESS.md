@@ -33,11 +33,16 @@ untouched. Observations and plans are kept apart below.
   and clears once more on the first present. Panics still draw
   (`panic_active()`). CI run `47900990551` built it; kernel SHA-256
   `8624a0b9d6399ab5241bd7d94f6b9ad90bd8fc7a13feeafd79c6d3e19a24a8be`.
-- The 1792 MiB window boots the same userland with the 0126 alignment fix; the
-  only remaining visual defect was the console text over SpringBoard, which
-  0127 addresses.
+- The 1792 MiB window boots the same userland with the 0126 alignment fix. The
+  0127 kernel mutes the console and clears the panel, and that is visible on
+  hardware: the text is gone. The panel is still black after the clear because
+  USERDATA is stuck in iPhone X **Display Zoom**: backboardd renders at
+  960x2079 and hands over a 2-plane 1440x2960 surface, so `present()` never gets
+  a BGRA layer to copy (0 swap lines, vs 16 in the working Dec 6 log). This is a
+  userland preference, not a kernel regression; a clean USERDATA fixes it.
 - 8-core bring-up is implemented (ADT layout + `0125`) and the 0127 kernel
-  contains it; the 8-core image is built and waiting for the 4-core result.
+  contains it; the 8-core image is built and waiting for the 4-core display to
+  be recovered.
 
 ## DRAM window
 
@@ -119,6 +124,41 @@ applies with `git apply --check --whitespace=error-all` and reproduces the
 `PE_parse_boot_argn("sweetfb_noconsole")` literal, which the 0126 kernel does
 not - proof the patch was applied rather than skipped.
 
+## Black screen after 0127: stuck Display Zoom
+
+The 0127 c4b image was flashed and booted. The console is gone (the patch
+works), but the panel is black. The persistent kernel log (`logs/sweetlog-0127c4b.txt`,
+flush #48, 3502 lines) shows a fully running userland: SpringBoard, Spotlight,
+maild, InCallService, locationd, touch and key events, and repeated
+`SWEET FB: display on`. It is not a panic.
+
+The comparison that matters:
+
+| | working boot `sweetlog-boot3` (Dec 6) | this boot `sweetlog-0127c4b` |
+| --- | --- | --- |
+| panel | 1440x2960 | 1440x2960 |
+| backboardd surfaces | 1440x2960 BGRA bpr 5888, 1 plane | 960x2079 BGRA + 1440x2960 **2-plane** |
+| `SWEET FB: swap` lines | 16 (layer 0, surfaces 2/3) | **0** |
+| swap counter | 1000, 2000 | never |
+
+`960x2079` is exactly iPhone X **Display Zoom** (320x693 @3x) instead of the
+native 375x812 @3x. In that mode CoreAnimation produces a 2-plane 1440x2960
+surface and enables no BGRA layer, so `AppleCLCD::present()` has nothing it can
+copy (it only copies `bpe == 4`, single-plane surfaces) and the panel correctly
+stays at the black the handoff clear left. boot3 had the same kernel reports
+(`sweetfb_native=1`, presented as 1440x2960) and presented full-screen BGRA
+layers, so the difference is the USERDATA preference state, not the kernel.
+
+The pristine `E:\hakios\ios16-root.img` has **no** `com.apple.UIKit.plist` and
+no `com.apple.Accessibility.plist` in `/private/var/mobile/Library/Preferences`,
+so flashing a clean root (base + S8Bench) is guaranteed to clear whichever
+domain holds the zoom. Volume geometry matches: HFSX, 1 MiB blocks, 16384
+blocks (16 GiB) on both the phone and the base image. The partition itself is
+50.6 GiB; the HFS+ volume uses the first 16 GiB.
+
+A 32 MiB chunk manifest of the pristine base is 512 chunks, 374 with data
+(11.7 GiB), so the write + verification is about 23 GiB of USB traffic.
+
 ## Images in `out/`
 
 All BOOT images are Samsung v0 images built from the stock dream2lte header/DT
@@ -156,8 +196,14 @@ Status:
   is the first 1792 MiB 0126+0127 image on the phone. It uses
   `dram-base=0x880000000`, `dram-size=0x70000000`, `sweetfb_hz=30`,
   `vm_compression_limit=1048576` and `cpus=4`.
+- The 0127 c4b boot was observed: the console is gone (0127 works), but the
+  panel is black. The log shows the full userland running with zero
+  `SWEET FB: swap` layer copies, and backboardd creating 960x2079 (Display
+  Zoom) surfaces instead of the 1440x2960 BGRA surfaces the working Dec 6 boot
+  presented. Recovering the display is a USERDATA preference reset, not a
+  kernel change.
 - `BOOT-dream2lte-0127-c8-1792m.img` is built and not flashed yet; it goes on
-  after the 4-core image shows SpringBoard without the console overlay.
+  after the 4-core display is recovered.
 - `fts3-c4b-2g` booted the userland and later panicked on a respring;
   `fts3-c4b-1g` and `2g-x` are the known-good fallbacks.
 - `fts3-c4b-1984m` panicked on reboot (`write_pte_fast`,
@@ -353,20 +399,26 @@ python tools\dreamlte\chunk-manifest.py E:\hakios\ios16-s8bench.img E:\hakios\s8
 tools\dreamlte\flash-chunks.ps1 -Image E:\hakios\ios16-s8bench.img -Manifest E:\hakios\s8b.json
 ```
 
-Step 1 needs ~16 GiB free next to the target; it never writes `-From`. The
-helper job was tested end to end on a 512 MiB synthetic HFS+ image: the app
-lands at `/Applications/S8Bench.app` (directory 0775 root:admin, binary
-0755, files 644), both pref files are gone, the csstore is renamed
-`*.stale`, and `fsck.hfsplus -n` is clean before and after. Reflashing
-`USERDATA` resets the current iOS state, so confirm before step 3.
+Step 1 needs 16 GiB free next to the target; it never writes `-From`. (~20 GiB
+is comfortable: the pristine base has 374 of 512 32-MiB chunks with data, so
+the write is 11.7 GiB plus the readback verification.) It also clears the
+stuck Display Zoom, because the clean root has no
+`com.apple.UIKit.plist`/`com.apple.Accessibility.plist`. The helper job was
+tested end to end on a 512 MiB synthetic HFS+ image: the app lands at
+`/Applications/S8Bench.app` (directory 0775 root:admin, binary 0755, files
+644), both pref files are gone, the csstore is renamed `*.stale`, and
+`fsck.hfsplus -n` is clean before and after. Reflashing `USERDATA` resets the
+current iOS state, so confirm before step 3.
 
 ## Next stage
 
-1. Boot the flashed `BOOT-dream2lte-0127-c4b-1792m.img` and record whether
-   the text console is gone (SpringBoard only, no kprintf lines over it). If
-   it is, flash `out/BOOT-dream2lte-0127-c8-1792m.img` and confirm all eight
-   CPUs check in (`startAll`/`ml_processor_register`), no ticket-lock panic,
-   and the Mongoose cluster QCH/CLKSTOP/DD4/sequencer log values.
+1. Recover the display: reset the stuck Display Zoom by flashing a clean
+   USERDATA (pristine base + S8Bench) once there is space for the 16 GiB image.
+   Then boot `out/BOOT-dream2lte-0127-c4b-1792m.img` and confirm the 1440x2960
+   BGRA path presents. After that flash `out/BOOT-dream2lte-0127-c8-1792m.img`
+   and confirm all eight CPUs check in (`startAll`/`ml_processor_register`), no
+   ticket-lock panic, and the Mongoose cluster QCH/CLKSTOP/DD4/sequencer log
+   values.
 2. Test a respring (Larger Text), app launches and touch on the 4-core image;
    then retry the 2 GiB window to see whether the respring panic is gone.
 3. Install S8Bench: confirm the USERDATA reflash is acceptable, run
@@ -384,8 +436,10 @@ lands at `/Applications/S8Bench.app` (directory 0775 root:admin, binary
 
 ## Not yet verified
 
-- `BOOT-dream2lte-0127-c4b-1792m.img` is flashed and read back byte-identical,
-  but its boot and console behaviour has not been observed yet.
+- `BOOT-dream2lte-0127-c4b-1792m.img` is flashed and read back byte-identical.
+  Its boot was observed: the console is muted (0127 works) but the panel is
+  black because USERDATA is stuck in Display Zoom, so no BGRA layer is
+  presented.
 - The 8-core 0127 image is built but not flashed. The Mongoose cluster power
   and per-core DD sequence is still vendor-derived.
 - The 0126 alignment fix is in the flashed kernel; a respring under the 1792

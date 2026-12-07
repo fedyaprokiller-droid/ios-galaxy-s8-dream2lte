@@ -460,3 +460,31 @@ reflash, which is destructive and waits for confirmation.
 
 Next: confirm the console is gone on the flashed 4-core image, then flash the
 8-core one; then the 720x1480 target and Mali-G71 MP20.
+
+### Black screen after 0127: stuck Display Zoom (2026-12-07)
+
+The 0127 c4b image booted. The console overlay is gone, which is the first
+hardware confirmation that 0127 works, but the panel is black. The persistent
+log (`logs/sweetlog-0127c4b.txt`, flush #48) shows a running userland (SpringBoard,
+Spotlight, maild, InCallService, locationd, touch/key events, repeated
+`SWEET FB: display on`) with **zero** `SWEET FB: swap` layer copies.
+
+The working Dec 6 log (`logs/sweetlog-boot3.txt`) presented 1440x2960 BGRA
+layers (16 logged swaps, then 1000/2000-swap counters). The black boot instead
+has backboardd creating 960x2079 BGRA surfaces plus a 1440x2960 2-plane
+surface. 960x2079 is exactly iPhone X Display Zoom (320x693 @3x); in that mode
+CoreAnimation enables no single-plane BGRA layer, and `present()` only copies
+`bpe == 4`, one-plane surfaces, so there is nothing to show after the handoff
+clear. Both boots report `sweetfb_native=1` / presented as 1440x2960, so this
+is a USERDATA preference state, not a kernel regression.
+
+Recovery: the pristine `E:\hakios\ios16-root.img` has no
+`com.apple.UIKit.plist` or `com.apple.Accessibility.plist`, so flashing a clean
+USERDATA (pristine base + S8Bench) clears the zoom. The HFS+ geometry matches
+(HFSX, 1 MiB blocks, 16384 blocks = 16 GiB); the partition is 50.6 GiB but the
+volume uses the first 16 GiB. A 32 MiB manifest of the base is 512 chunks, 374
+with data (11.7 GiB). This needs 16 GiB free next to the target and a
+destructive USERDATA write, so it waits for disk space and confirmation.
+
+Next: reset the display, confirm the 1440x2960 BGRA path, then flash the
+8-core 0127 image and move to 720x1480 + Mali-G71 MP20.
