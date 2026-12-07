@@ -1,0 +1,86 @@
+name: build-s8bench
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "tools/s8bench/**"
+      - ".github/workflows/build-s8bench.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Same free Intel pool as the kernel job: no arm64 runner capacity needed,
+    # clang cross-compiles the arm64 app.
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Build S8Bench.app
+        run: |
+          set -euo pipefail
+          APP=S8Bench.app
+          rm -rf build
+          mkdir -p "build/$APP"
+          xcrun -sdk iphoneos clang \
+            -arch arm64 \
+            -miphoneos-version-min=16.0 \
+            -fobjc-arc \
+            -O2 \
+            -Wno-deprecated-declarations \
+            -Wno-nullability-completeness \
+            -Wno-unused-parameter \
+            -framework UIKit \
+            -framework QuartzCore \
+            -framework Metal \
+            -framework MetalKit \
+            -framework AVFoundation \
+            -framework SystemConfiguration \
+            -framework IOKit \
+            -framework CoreGraphics \
+            -framework Foundation \
+            -lz \
+            -o "build/$APP/S8Bench" \
+            tools/s8bench/main.m
+          cp tools/s8bench/Info.plist "build/$APP/Info.plist"
+          printf 'APPL????' > "build/$APP/PkgInfo"
+          plutil -lint "build/$APP/Info.plist"
+          file "build/$APP/S8Bench"
+
+      - name: Ad-hoc sign with entitlements
+        run: |
+          set -euo pipefail
+          codesign --force --sign - \
+            --entitlements tools/s8bench/entitlements.plist \
+            build/S8Bench.app
+          codesign --verify --deep --strict --verbose=2 build/S8Bench.app
+          codesign -d --entitlements :- build/S8Bench.app
+
+      - name: Package IPA and app zip
+        run: |
+          set -euo pipefail
+          mkdir -p build/Payload
+          cp -R build/S8Bench.app build/Payload/
+          (cd build && zip -qry S8Bench.ipa Payload)
+          ditto -c -k --sequesterRsrc --keepParent build/S8Bench.app build/S8Bench.app.zip
+          ls -l build/S8Bench.ipa build/S8Bench.app.zip
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: s8bench
+          path: |
+            build/S8Bench.ipa
+            build/S8Bench.app.zip
+          if-no-files-found: error
