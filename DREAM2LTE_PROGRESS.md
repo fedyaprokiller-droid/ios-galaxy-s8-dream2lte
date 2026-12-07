@@ -302,7 +302,12 @@ exactly at the `0x8F000000` trampoline page, which is now outside managed RAM.
 `out/BOOT-dream2lte-fts3-c4b-1792m.img` (16 789 520 B, SHA-256
 `59f4499c...c0c2b`) and `out/BOOT-dream2lte-fts3-c8-1792m.img` (16 789 520 B,
 SHA-256 `ddb64877...fd02d6`) keep `sweetfb_hz=30` and
-`vm_compression_limit=1048576`. Neither has been flashed yet (no adb device).
+`vm_compression_limit=1048576`. The 4-core image was flashed to
+`by-name/BOOT` (`sda7`) from TWRP and the 16 789 520-byte readback matched
+SHA-256 `59f4499c...c0c2b`; it has not been booted yet. The 8-core image has not
+been flashed. The recovery that performed the write reported
+`ro.product.device=dream2lte`, `ro.product.model=SM-G955F` and
+`/dev/block/by-name/BOOT -> /dev/block/sda7` (41 943 040 B).
 
 8-core bring-up is in `xnu/patches/0125-dreamlte-8core.patch` (commit
 `9ca06f9`): all eight CPUs are forced to logical cluster 0 so CLUTCH does not

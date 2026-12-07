@@ -1,6 +1,6 @@
 # Galaxy S8+ (SM-G955F, dream2lte) - iOS 16.7.16 bring-up progress
 
-Last updated: 2026-12-07. Branch `main`, commit `b32631f` (previous `1362720`).
+Last updated: 2026-12-07. Branch `main`, commit `995d91f` (previous `b32631f`).
 
 Derivative of the Galaxy S8 port (`Floppikrob/ios-galaxy-s8`). The phone is an
 Exynos 8895 (4x Cortex-A53 + 4x Mongoose M2), 4 GiB LPDDR4, UFS 2.1, GIC-400,
