@@ -73,9 +73,10 @@ All BOOT images are Samsung v0 images built from the stock dream2lte header/DT
 
 Status:
 
-- `fts3-c4b-1792m` and `fts3-c8-1792m` are built and verified locally, not
-  flashed yet (adb reported no attached device). Both use
-  `dram-base=0x880000000`, `dram-size=0x70000000`, `sweetfb_hz=30` and
+- `fts3-c4b-1792m` is flashed to `by-name/BOOT` (`sda7`) from TWRP and the
+  16 789 520-byte readback matched SHA-256 `59f4499c…c0c2b`; it has not been
+  booted yet. `fts3-c8-1792m` is built and verified locally, not flashed. Both
+  use `dram-base=0x880000000`, `dram-size=0x70000000`, `sweetfb_hz=30` and
   `vm_compression_limit=1048576`; the 8-core one additionally uses the CI
   kernel from run `47821647485` (kernel SHA-256
   `5f4ef57a455162bd6f5cb96fcfbf44806a4ca2a5b6885520125a9bb275273e88`).
@@ -229,7 +230,7 @@ adb shell "dd if=/tmp/BOOT.img of=/dev/block/by-name/BOOT bs=1M && sync"
 
 ## Next stage
 
-1. Flash the 4-core 1792 MiB image first. On the panel: confirm a normal boot,
+1. Boot the flashed 4-core 1792 MiB image. On the panel: confirm a normal boot,
    then a respring (Larger Text) and a few app launches. The PTE panic must not
    return. If it still does at 1792 MiB, the size theory is wrong and the next
    step is to symbolicate the new `pmap.c:621-623` site and inspect the PTE
@@ -251,7 +252,8 @@ adb shell "dd if=/tmp/BOOT.img of=/dev/block/by-name/BOOT bs=1M && sync"
 
 ## Not yet verified
 
-- The 4-core and 8-core 1792 MiB images have not been flashed.
+- The 4-core 1792 MiB image is flashed and readback-verified, but it has not
+  been booted/tested yet; the 8-core 1792 MiB image has not been flashed.
 - The 8-core kernel builds successfully but has never run; the 8-core image has
   not been flashed.
 - The Mongoose cluster-power and per-core DD sequence is from the vendor
