@@ -365,7 +365,7 @@ static int S8Run(NSArray<NSString *> *args)
 	natural_t cpuCount = 0;
 	processor_info_array_t info = NULL;
 	mach_msg_type_number_t infoCount = 0;
-	if (host_processor_info(mach_host_self(), PROCESSOR_INFO_ARRAY, &cpuCount, &info, &infoCount) != KERN_SUCCESS || info == NULL) {
+	if (host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &cpuCount, &info, &infoCount) != KERN_SUCCESS || info == NULL) {
 		return;
 	}
 	processor_cpu_load_info_t loads = (processor_cpu_load_info_t)info;
@@ -1407,7 +1407,6 @@ static UIImage *S8CheckerImage(void)
 		AVCaptureDeviceTypeBuiltInWideAngleCamera,
 		AVCaptureDeviceTypeBuiltInUltraWideCamera,
 		AVCaptureDeviceTypeBuiltInTelephotoCamera,
-		AVCaptureDeviceTypeBuiltInFrontCamera,
 	];
 	AVCaptureDeviceDiscoverySession *session = [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:types
 		mediaType:AVMediaTypeVideo position:AVCaptureDevicePositionUnspecified];
