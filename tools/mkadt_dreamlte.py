@@ -27,8 +27,10 @@ import adt
 import mkadt
 
 DRAM_BASE = 0x880000000
-# 512 MiB, the A5XELTE-proven size: with the whole 2 GiB bank the first S8
-# boot panicked in kmem_range_init (kernel VA claims in the 39-bit 4K layout).
+# Default 512 MiB, the A5XELTE-proven size. The whole 2 GiB bank is usable, but
+# the kernel's default compressor claim (16x RAM = 32 GiB) then overflows the
+# 39-bit 4K kernel VA layout in kmem_range_init. Boot 2 GiB with a capped
+# vm_compression_limit boot-arg; --dram-mib selects the size here.
 DRAM_SIZE = 0x20000000
 FB_PHYS, FB_W, FB_H = 0xcc000000, 1440, 2960
 TIMEBASE = 26000000
@@ -59,7 +61,12 @@ def cpu_node(logical):
     cluster = 0 if a53 else 1
     return [
         ('device_type', mkadt.cstr('cpu')),
-        ('compatible', mkadt.cstr('arm,cortex-a53' if a53 else 'samsung,mongoose-m2') +
+        # The SweetCPU personality matches 'arm,cortex-a53' only (see
+        # iokit/KernelConfigTables.cpp). Without it on the Mongoose nodes the
+        # big cores never get a nub and startAll panics with "CPU registration
+        # timeout" before any PSCI CPU_ON. Keep the SoC name first.
+        ('compatible', (mkadt.cstr('arm,cortex-a53') if a53 else
+                        mkadt.cstr('samsung,mongoose-m2') + mkadt.cstr('arm,cortex-a53')) +
          mkadt.cstr('ARM,v8')),
         ('reg', mkadt.u32(mpidr)),
         ('cpu-id', mkadt.u32(logical)),
@@ -79,7 +86,7 @@ def cpu_node(logical):
     ]
 
 
-def build(canvas=(FB_W, FB_H), device='dreamlte'):
+def build(canvas=(FB_W, FB_H), device='dreamlte', dram_size=DRAM_SIZE):
     assert device in DEVICES, device
     root = mkadt.build(seed=os.urandom(64), qemu=True)
     # The kernel's SweetPlatformExpert personality matches 'samsung,a5xelte'
@@ -90,7 +97,7 @@ def build(canvas=(FB_W, FB_H), device='dreamlte'):
              names + ['samsung,dreamlte', 'samsung,a5xelte', 'samsung,exynos8895', 'AppleARM']))
     chosen = child(root, 'chosen')
     set_prop(chosen, 'dram-base', mkadt.u64(DRAM_BASE))
-    set_prop(chosen, 'dram-size', mkadt.u64(DRAM_SIZE))
+    set_prop(chosen, 'dram-size', mkadt.u64(dram_size))
     set_prop(chosen, 'firmware-version', mkadt.cstr(f'{device}-entry'))
     set_prop(chosen, 'system-firmware-version', mkadt.cstr(f'{device}-entry'))
     cpus = child(root, 'cpus')
@@ -150,8 +157,11 @@ if __name__ == '__main__':
                         help='display size presented to iOS, WxH')
     parser.add_argument('--device', default='dreamlte', choices=DEVICES,
                         help='board identity (default: dreamlte, the S8)')
+    parser.add_argument('--dram-mib', type=int, default=DRAM_SIZE >> 20,
+                        help='XNU-managed RAM in MiB (default 512; 2048 needs '
+                             'a capped vm_compression_limit boot-arg)')
     args = parser.parse_args()
     blob = adt.serialize(build(tuple(int(v) for v in args.canvas.split('x')),
-                               args.device))
+                               args.device, args.dram_mib << 20))
     args.output.write_bytes(blob)
     print(f'{args.output}: {len(blob)} bytes ({args.device})')

@@ -1,0 +1,109 @@
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -1059,6 +1059,27 @@
+ 		cpu->cluster_id = ((cluster_phys_to_logical[phys_cluster_id] == -1) ?
+ 		    topology_info.num_clusters : cluster_phys_to_logical[phys_cluster_id]);
+ 
++#if defined(DREAMLTE)
++		/*
++		 * Exynos 8895: report the Mongoose cluster (MPIDR Aff1=0) and
++		 * the Cortex-A53 cluster (Aff1=1) as one logical cluster.
++		 *
++		 * XNU is built for this board with __ARM_AMP__ off, so each
++		 * logical cluster becomes its own PSET_SMP in pset_node0.
++		 * Two psets in that node make the CLUTCH scheduler re-take
++		 * pset0's ticket lock on the boot CPU while startAll waits
++		 * for the first secondary ("cpu_signal failed in
++		 * DebuggerXCallEnter", "Ticket lock owned by thread"). The
++		 * CLUTCH code path also assumes the extra pset is a real
++		 * AMP cluster, which the Exynos is not reported as.
++		 *
++		 * ADT cluster-id is ignored here because cluster_id is
++		 * derived from MPIDR_AFF1; override it after the derivation.
++		 * pset_find(0) then reuses pset0 for all eight CPUs.
++		 */
++		cpu->cluster_id = 0;
++#endif
++
+ 		assert(cpu->cluster_id < MAX_CPU_CLUSTERS);
+ 
+ 		ml_topology_cluster_t *cluster = &topology_info.clusters[cpu->cluster_id];
+@@ -1083,6 +1104,19 @@
+ 			ml_read_reg_range(child, "acc-impl-reg", &cluster->acc_IMPL_pa, &cluster->acc_IMPL_len);
+ 			ml_read_reg_range(child, "cpm-impl-reg", &cluster->cpm_IMPL_pa, &cluster->cpm_IMPL_len);
+ 		}
++
++#if defined(DREAMLTE)
++		/*
++		 * The block above only records a physical cluster when it
++		 * opens a new logical cluster. Mongoose shares logical
++		 * cluster 0 with the A53s, so remember that its physical
++		 * cluster is present as well; cluster_offsets and the
++		 * max-phys-id bookkeeping below key on this table.
++		 */
++		if (cluster_phys_to_logical[phys_cluster_id] == -1) {
++			cluster_phys_to_logical[phys_cluster_id] = cpu->cluster_id;
++		}
++#endif
+ 
+ #if HAS_CLUSTER || defined(A5XELTE)
+ 		if (MPIDR_CPU_ID(cpu->phys_id) > cluster_max_cpu_phys_id[phys_cluster_id]) {
+diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -326,6 +326,42 @@
+ 		    (cpu->phys_id & 0xf)) * 0x80);
+ 		volatile uint32_t *cfg = (volatile uint32_t *)(pmu + off);
+ 		/*
++		 * Exynos 8895: the Mongoose cluster (MPIDR Aff1=0) powers its
++		 * non-CPU logic separately from the Cortex-A53 boot cluster.
++		 * Follow Samsung's pmucal_cpu_exynos8895.h cluster0_on:
++		 *   CPU_QCH 0x3c20 bit0, wait 0x3c24 bit0
++		 *   CLKSTOP 0x45c0 bit0, wait 0x45c4 bit0
++		 *   DD4 at 0x16840000, clear CPUSEQUENCER_OPTION 0x2488 bit0
++		 * Do it once, before the first Mongoose core is powered.
++		 */
++		static vm_offset_t dd;
++		static boolean_t mngs_cluster_up;
++		if (dd == 0) {
++			dd = ml_io_map(0x16840000, 0x2000);
++		}
++		boolean_t mngs = (cpu->phys_id >> 8) == 0;
++		if (mngs && !mngs_cluster_up) {
++			volatile uint32_t *qch = (volatile uint32_t *)(pmu + 0x3c20);
++			volatile uint32_t *qch_st = (volatile uint32_t *)(pmu + 0x3c24);
++			volatile uint32_t *clk = (volatile uint32_t *)(pmu + 0x45c0);
++			volatile uint32_t *clk_st = (volatile uint32_t *)(pmu + 0x45c4);
++			mngs_cluster_up = TRUE;
++			*qch |= 1u;
++			for (int i = 0; i < 1000 && !(*qch_st & 1u); i++) {
++				IODelay(10);
++			}
++			*clk |= 1u;
++			for (int i = 0; i < 1000 && !(*clk_st & 1u); i++) {
++				IODelay(10);
++			}
++			*(volatile uint32_t *)(dd + 4 * 0x400) |= 1u;   /* DD4 */
++			*(volatile uint32_t *)(pmu + 0x2488) &= ~1u;
++			__builtin_arm_dsb(DSB_SY);
++			IOLog(CPU_PORT_NAME " CPU: Mongoose cluster on qch=%#x clk=%#x dd4=%#x seq=%#x\n",
++			    *qch_st, *clk_st, *(volatile uint32_t *)(dd + 4 * 0x400),
++			    *(volatile uint32_t *)(pmu + 0x2488));
++		}
++		/*
+ 		 * The sequence that started a core in the loader probe: PSCI
+ 		 * CPU_ON, then a PMU power-up (LOCAL_PWR_CFG 0 -> 0xF), then CPU_ON
+ 		 * again (below). Boot 20 skipped the 0 -> 0xF edge (cfg was left
+@@ -341,6 +377,11 @@
+ 		for (int i = 0; i < 10000 && (cfg[1] & 0xf) != 0xf; i++) {
+ 			IODelay(1);
+ 		}
++		if (mngs) {
++			/* cpu00_on: DD<aff0> after LOCAL_PWR_CFG reaches 0xf. */
++			*(volatile uint32_t *)(dd + (cpu->phys_id & 0xf) * 0x400) |= 1u;
++			__builtin_arm_dsb(DSB_SY);
++		}
+ 		IOLog(CPU_PORT_NAME " CPU: cpu=%u first CPU_ON rc=%d, PMU power-up cfg=0x%x status=0x%x\n",
+ 		    getCPUNumber(), rc0, cfg[0], cfg[1]);
+ 	}
