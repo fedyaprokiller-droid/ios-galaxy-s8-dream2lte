@@ -304,10 +304,12 @@ exactly at the `0x8F000000` trampoline page, which is now outside managed RAM.
 SHA-256 `ddb64877...fd02d6`) keep `sweetfb_hz=30` and
 `vm_compression_limit=1048576`. The 4-core image was flashed to
 `by-name/BOOT` (`sda7`) from TWRP and the 16 789 520-byte readback matched
-SHA-256 `59f4499c...c0c2b`; it has not been booted yet. The 8-core image has not
-been flashed. The recovery that performed the write reported
-`ro.product.device=dream2lte`, `ro.product.model=SM-G955F` and
-`/dev/block/by-name/BOOT -> /dev/block/sda7` (41 943 040 B).
+SHA-256 `59f4499c...c0c2b`. It was then booted and **panicked** in
+`write_pte_fast` (`ptep=0xffffff80a763d28`, `mem_sz=0x6d4e0000`), so the
+trampoline-page theory is dead. The 8-core image has not been flashed. The
+recovery that performed the write reported `ro.product.device=dream2lte`,
+`ro.product.model=SM-G955F` and `/dev/block/by-name/BOOT -> /dev/block/sda7`
+(41 943 040 B).
 
 8-core bring-up is in `xnu/patches/0125-dreamlte-8core.patch` (commit
 `9ca06f9`): all eight CPUs are forced to logical cluster 0 so CLUTCH does not
@@ -357,3 +359,40 @@ Next: rebuild through `xnu.yml` with 0126, flash the 1792 MiB 4-core image
 (payload parameters unchanged) and record the first panic line. If it still
 panics, the new message carries the exact `v`/`virt`; if it boots, test a
 respring (Larger Text) to see whether the 2 GiB userland panic remains.
+
+### 0126 build, both 1792 MiB BOOT images, S8Bench (2026-12-07)
+
+The `xnu` workflow run `47852577893` on `macos-15-intel` finished successfully
+for commit `06034c1`; the `xnu-kernel` artifact was copied to
+`out/ci-xnu-47852577893/kernel.development.a5xelte` (17 072 736 B, SHA-256
+`88a09548e7141e668aeff3a2d15b08cc33ad8c7d4ae11d052af313f574455904`). The
+Mach-O contains the new `is not PAGE_SIZE aligned` panic string, confirming
+that 0126 is in the build.
+
+Both BOOT images were rebuilt locally from that kernel, `out/dream2lte-1792m.adt`
+and `shim/dreamlte/out/Image`:
+
+| image | cores | size | SHA-256 |
+| --- | --- | --- | --- |
+| `out/BOOT-dream2lte-0126-c4b-1792m.img` | 4 | 16 789 520 B | `cc53f798be5f4a49da7b64de19fb9f16821453309b4dabd00830cb42820efeba` |
+| `out/BOOT-dream2lte-0126-c8-1792m.img` | 8 | 16 789 520 B | `fc07260576ecb8273cce9e9cd9db27d19091a2bd6328cbaffb827aa9cb7bd23e` |
+
+Both use `dram-base=0x880000000`, `dram-size=0x70000000`,
+`vm_compression_limit=1048576` and `sweetfb_hz=30`; only `cpus=4`/`cpus=8`
+differs. Neither has been flashed yet.
+
+`S8Bench.app` was added under `tools/s8bench/` with a separate workflow
+`.github/workflows/build-s8bench.yml`. Run `47856906811` succeeded and the
+artifacts are in `out/apps/`: `S8Bench.ipa` (SHA-256
+`0f1bc385d38da55e0903f5d6202445938f1287f276002fcf62f80ff4b0176ffd`), the
+arm64 `S8Bench.app` (binary SHA-256
+`eeea8181f3208c8e051db708e2ed957dbb3a4a58de012458a95f93bbea2191ac`) and
+`S8Bench.app.zip`. The five tabs cover System, UI & Render, Touch & Metal,
+Hardware & I/O and the IPA installer. `PROGRESS.md` has the three TWRP commands
+that copy the bundle into `/Applications` on the HFS+ USERDATA root; the icon is
+registered by the boot-time `/Applications` scan (or by `uicache -a` if the
+rootfs provides it).
+
+Next: flash the 0126 4-core image and capture the first panic line. The new
+`panic` prints `v`/`virt` (not just `ptep`), so either the fix boots or the
+remaining caller is named directly.
