@@ -286,22 +286,33 @@ osfmk/arm/pmap/pmap.c:621-623
 destination. The failing address only appears with the 2 GiB window; the exact
 allocator path is not proven.
 
-New default: `dram-base=0x880000000`, `dram-size=0x7C000000` (1984 MiB,
-32 MiB aligned). The new 4-core image is
+First attempt: `dram-base=0x880000000`, `dram-size=0x7C000000` (1984 MiB,
+32 MiB aligned). The 4-core image
 `out/BOOT-dream2lte-fts3-c4b-1984m.img` (16 789 520 B, SHA-256
-`e491f897...a91e`); the only payload bytes that differ from the 2 GiB image are
-byte 0x43 of `mem_size` and the ADT size byte plus its checksum. Not flashed
-yet (no adb device at build time).
+`e491f897...a91e`) was built and flashed, but it panicked on reboot in the
+same `write_pte_fast`:
+
+```
+ptep=0xffffff80a8136900   mem_sz=0x794c0000, page 0, ppn 0x220c3b
+```
+
+So 1984 MiB is not safe either. The images were rebuilt at 1792 MiB:
+`dram-size=0x70000000`, managed range `0x880000000`-`0x8EFFFFFF`, ending
+exactly at the `0x8F000000` trampoline page, which is now outside managed RAM.
+`out/BOOT-dream2lte-fts3-c4b-1792m.img` (16 789 520 B, SHA-256
+`59f4499c...c0c2b`) and `out/BOOT-dream2lte-fts3-c8-1792m.img` (16 789 520 B,
+SHA-256 `ddb64877...fd02d6`) keep `sweetfb_hz=30` and
+`vm_compression_limit=1048576`. Neither has been flashed yet (no adb device).
 
 8-core bring-up is in `xnu/patches/0125-dreamlte-8core.patch` (commit
 `9ca06f9`): all eight CPUs are forced to logical cluster 0 so CLUTCH does not
 create a second `PSET_SMP` in `pset_node0`, and `SweetCPU` now runs the
 Mongoose cluster QCH/CLKSTOP/DD4/sequencer sequence plus the per-core DD write.
 The 8-core kernel built successfully as workflow run `47821647485` on commit
-`5cb1a21` (kernel SHA-256 `5f4ef57a...3e88`). The 8-core BOOT image is
-`out/BOOT-dream2lte-fts3-c8-1984m.img` (16 789 520 B, SHA-256
-`3fbdde0e...fdb8`); the payload checks confirm `cpus=8`, 1984 MiB and the
-`0125` marker. It has not run on the phone. Two `macos-15` arm64 builds were
-cancelled for lack of runners, so the workflow now defaults to
-`macos-15-intel`. Full details, the ADT MPIDR map and the next stage are in
+`5cb1a21` (kernel SHA-256 `5f4ef57a...3e88`). The 8-core 1984 MiB image
+`out/BOOT-dream2lte-fts3-c8-1984m.img` (SHA-256 `3fbdde0e...fdb8`) was
+superseded by the 1792 MiB image above before it ran; the payload checks of the
+1792 MiB one confirm `cpus=8`, `dram-size=0x70000000` and the `0125` marker. It
+has not run on the phone. Two `macos-15` arm64 builds were cancelled for lack of
+runners, so the workflow now defaults to `macos-15-intel`. Full details, the ADT MPIDR map and the next stage are in
 `PROGRESS.md`.

@@ -1,6 +1,6 @@
 # Galaxy S8+ (SM-G955F, dream2lte) - iOS 16.7.16 bring-up progress
 
-Last updated: 2026-12-07. Branch `main`, commit `9ca06f9` (previous `5837824`).
+Last updated: 2026-12-07. Branch `main`, commit `b32631f` (previous `1362720`).
 
 Derivative of the Galaxy S8 port (`Floppikrob/ios-galaxy-s8`). The phone is an
 Exynos 8895 (4x Cortex-A53 + 4x Mongoose M2), 4 GiB LPDDR4, UFS 2.1, GIC-400,
@@ -15,50 +15,53 @@ untouched. Observations and plans are kept apart below.
   the MMU off and `CNTFRQ_EL0 = 0`; XNU takes the 26 MHz timer from the ADT.
 - The 4-core A53 configuration is stable: Safari, App Store and the App Library
   run, and touch is pixel-exact on the full 1440x2960 panel.
-- A 2 GiB DRAM window (`0x80000000`) also booted the same userland, but a
-  respring (Larger Text) died in `write_pte_fast` with an unaligned PTE.
-- 1984 MiB (`0x7C000000`) is the new default target: it keeps the same base and
-  alignment while staying below the empirically unsafe 2 GiB end.
+- A 2 GiB DRAM window (`0x80000000`) boots the same userland, but a respring
+  (Larger Text) dies in `write_pte_fast` with an unaligned PTE.
+- 1984 MiB (`0x7C000000`) still panicked on reboot with the same
+  `write_pte_fast` failure, so merely reducing the window by 64 MiB is not
+  enough.
+- 1792 MiB (`0x70000000`) is the new target: the managed window ends exactly
+  at `0x8F000000`, so the trampoline page is outside managed RAM.
 - 8-core bring-up is implemented (ADT layout + kernel patch `0125`); the
-  separate 8-core kernel is being built in CI and has not run on hardware yet.
+  separate 8-core kernel built in CI but has not run on hardware yet.
 
 ## DRAM window
 
 | item | value |
 | --- | --- |
 | `dram-base` | `0x880000000` |
-| `dram-size` (1984 MiB) | `0x7C000000` |
-| managed range | `0x880000000` - `0x8FBFFFFFF` |
-| trampoline page | `0x8F000000` (inside the window) |
+| `dram-size` (1792 MiB) | `0x70000000` |
+| managed range | `0x880000000` - `0x8EFFFFFF` |
+| trampoline page | `0x8F000000` (outside the window) |
 | compression cap | `vm_compression_limit=1048576` (1 GiB) |
 
-The panic that forced this choice:
+The panics that forced this choice:
 
 ```
 panic: write_pte_fast: unaligned ptep
-ptep=0xffffff80a8532a08   (ptep & 0x1f == 0x08)
+2 GiB:    ptep=0xffffff80a8532a08   (ptep & 0x1f == 0x08)
+1984 MiB: ptep=0xffffff80a8136900   mem_sz=0x794c0000, page 0, ppn 0x220c3b
 osfmk/arm/pmap/pmap.c:621-623
 ```
 
-`write_pte_fast()` writes a 4-PTE group and requires the destination to be
-32-byte aligned. The failing address is an artefact of the 39-bit, 4 KiB-page
-kernel VA layout once the managed window crosses ~2 GiB; the exact allocator
-path is still unproven. Sizes below 2 GiB avoid it.
-
-Both the 1984 MiB and the 1920 MiB windows include the `0x8F000000` trampoline
-page that `SweetCPU::startCPU` writes. `0x70000000` (1792 MiB) ends exactly at
-`0x8F000000`, so it excludes the trampoline and is kept only as a fallback.
-`dram-size` is always 32 MiB aligned, and the ADT `chosen` node and the
-payload's `phys_base`/`mem_size` fields carry the same values.
+`write_pte_fast()` writes a 4-PTE group. Both the 2 GiB and the 1984 MiB
+windows reproduce the failure, so stepping down by 64 MiB is not sufficient.
+The 1792 MiB window is the next candidate: `0x880000000 + 0x70000000` ends
+exactly at `0x8F000000`, so the `SweetCPU::startCPU` trampoline page is no
+longer inside managed RAM. `dram-size` is always 32 MiB aligned, and the ADT
+`chosen` node and the payload's `phys_base`/`mem_size` fields carry the same
+values.
 
 ## Images in `out/`
 
 All BOOT images are Samsung v0 images built from the stock dream2lte header/DT
-(page 2048, loader 60416 B, DT 229376 B). The 1984 MiB payload is 16496160 B,
-so the image is 16789520 B.
+(page 2048, loader 60416 B, DT 229376 B). The 1792 MiB 4-core payload is
+16496160 B and the 8-core one is 16496208 B, so both images are 16789520 B.
 
 | image | cores | DRAM | console | SHA-256 |
 | --- | --- | --- | --- | --- |
+| `BOOT-dream2lte-fts3-c4b-1792m.img` | 4 | 1792 MiB | `sweetfb_hz=30` | `59f4499c26d98c2c2f3ada910ecb4776d3b834672c1589c7d2d789121cbd0c2b` |
+| `BOOT-dream2lte-fts3-c8-1792m.img` | 8 | 1792 MiB | `sweetfb_hz=30` | `ddb6487765ae943af1af516c5c2d31e858652efc67a34ee9419070c54efd02d6` |
 | `BOOT-dream2lte-fts3-c4b-1984m.img` | 4 | 1984 MiB | `sweetfb_hz=30` | `e491f89727b8fe6e928073b9b225c4a8abe9d21bc758c3f8845b384b75b4a91e` |
 | `BOOT-dream2lte-fts3-c4b-2g.img` | 4 | 2048 MiB | `sweetfb_hz=30` | `57766c7eb82c604ce905fac8f970175361d6c81d8017e9c651f4a0bef1fd90db` |
 | `BOOT-dream2lte-fts3-c4b-1g.img` | 4 | 1024 MiB | `sweetfb_hz=30` | `f15b9d83960798b7a5e16bc1e82f82fe2cdce88252f6a7da9ad0dd994a7ec385` |
@@ -70,18 +73,22 @@ so the image is 16789520 B.
 
 Status:
 
-- `fts3-c4b-1984m` (4 core) is built and verified locally, not flashed yet
-  (adb reported no attached device at build time).
-- `fts3-c8-1984m` (8 core) is built from the CI kernel (run `47821647485`,
-  kernel SHA-256 `5f4ef57a455162bd6f5cb96fcfbf44806a4ca2a5b6885520125a9bb275273e88`),
-  not flashed yet. Its payload is 48 bytes larger than the 4-core one, so the
-  image is still 16 789 520 B (the DT stays inside the same page).
-- `fts3-c4b-2g` is the image that booted the userland and later panicked on a
-  respring; `fts3-c4b-1g` and `2g-x` are fallbacks.
+- `fts3-c4b-1792m` and `fts3-c8-1792m` are built and verified locally, not
+  flashed yet (adb reported no attached device). Both use
+  `dram-base=0x880000000`, `dram-size=0x70000000`, `sweetfb_hz=30` and
+  `vm_compression_limit=1048576`; the 8-core one additionally uses the CI
+  kernel from run `47821647485` (kernel SHA-256
+  `5f4ef57a455162bd6f5cb96fcfbf44806a4ca2a5b6885520125a9bb275273e88`).
+- `fts3-c4b-1984m` panicked on reboot (`write_pte_fast`,
+  `ptep=0xffffff80a8136900`, `mem_sz=0x794c0000`, page 0 ppn `0x220c3b`).
+  The 8-core 1984 MiB image `fts3-c8-1984m` is kept for reference but was not
+  tried. Both 1984 MiB images include the `0x8F000000` trampoline page.
+- `fts3-c4b-2g` booted the userland and later panicked on a respring;
+  `fts3-c4b-1g` and `2g-x` are fallbacks.
 - `fts3-c4b`/`fts3-c8`/`fts3-c8b` are the 512 MiB bring-up images from the
   previous boot sessions. `c8b` demonstrated the 8-core scheduler panic.
-- `fts3-c8-1984m` uses the same ADT, `dram-base`/`dram-size` and boot args as the
-  4-core image; only `cpus=8`, the CI kernel and the hashes differ.
+- The 8-core image uses the same ADT, `dram-base`/`dram-size` and boot args as
+  the 4-core image; only `cpus=8`, the CI kernel and the hashes differ.
 
 Exact boot arguments (4 core; 8 core is identical with `cpus=8`):
 
@@ -184,18 +191,18 @@ so hardware confirmation is still missing.
 ## Build recipe
 
 ```sh
-# ADT (1984 MiB; 8-core layout is the default for cpus=8)
+# ADT (1792 MiB; same ADT works for cpus=4 and cpus=8)
 python tools/mkadt_dreamlte.py --device dream2lte --canvas 1440x2960 \
-  --dram-mib 1984 out/dream2lte-1984m.adt
+  --dram-mib 1792 out/dream2lte-1792m.adt
 
 # payload: existing kernel for 4 cores, CI kernel for 8 cores
-python tools/mkpayload.py KERNEL out/dream2lte-1984m.adt \
-  out/payload-fts3-c4b-1984m.bin --cmdline "<boot args above>"
+python tools/mkpayload.py KERNEL out/dream2lte-1792m.adt \
+  out/payload-fts3-c4b-1792m.bin --cmdline "<boot args above>"
 
 # Samsung BOOT image
 python tools/dreamlte_mkboot.py BOOT-stock-dream2lte.img \
-  shim/dreamlte/out/Image out/payload-fts3-c4b-1984m.bin \
-  out/BOOT-dream2lte-fts3-c4b-1984m.img
+  shim/dreamlte/out/Image out/payload-fts3-c4b-1792m.bin \
+  out/BOOT-dream2lte-fts3-c4b-1792m.img
 ```
 
 The 8-core kernel comes from the `xnu` workflow (id `442758723`,
@@ -222,10 +229,12 @@ adb shell "dd if=/tmp/BOOT.img of=/dev/block/by-name/BOOT bs=1M && sync"
 
 ## Next stage
 
-1. Flash the 4-core 1984 MiB image first. On the panel: confirm a normal boot,
+1. Flash the 4-core 1792 MiB image first. On the panel: confirm a normal boot,
    then a respring (Larger Text) and a few app launches. The PTE panic must not
-   return. If it does, fall back to 1920 MiB and then 1792 MiB.
-2. Flash the 8-core image. Confirm all eight CPUs check in
+   return. If it still does at 1792 MiB, the size theory is wrong and the next
+   step is to symbolicate the new `pmap.c:621-623` site and inspect the PTE
+   group arithmetic rather than shrinking RAM further.
+2. Flash the 8-core 1792 MiB image. Confirm all eight CPUs check in
    (`startAll`/`ml_processor_register`), no ticket-lock panic, and that the
    Mongoose cluster power-up log line reports the expected QCH/CLKSTOP/DD4
    values. Test touch and a respring.
@@ -242,10 +251,12 @@ adb shell "dd if=/tmp/BOOT.img of=/dev/block/by-name/BOOT bs=1M && sync"
 
 ## Not yet verified
 
-- The 4-core 1984 MiB image has not been flashed.
+- The 4-core and 8-core 1792 MiB images have not been flashed.
 - The 8-core kernel builds successfully but has never run; the 8-core image has
   not been flashed.
 - The Mongoose cluster-power and per-core DD sequence is from the vendor
   kernel and the loader probe; it has not been observed working.
-- The reason 2 GiB produces a `ptep & 0x1f == 0x08` is still unproven; the
-  size reduction is empirical.
+- The exact PTE-group failure is still unexplained: the 2 GiB address had
+  `ptep & 0x1f == 0x08`, while the reported 1984 MiB address
+  `0xffffff80a8136900` is 32-byte aligned. The 1792 MiB window is a targeted
+  experiment (trampoline page outside managed RAM), not a proven fix.

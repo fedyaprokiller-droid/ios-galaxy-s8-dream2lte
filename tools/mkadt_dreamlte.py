@@ -27,10 +27,12 @@ import adt
 import mkadt
 
 DRAM_BASE = 0x880000000
-# Default 512 MiB, the A5XELTE-proven size. The whole 2 GiB bank is usable, but
-# the kernel's default compressor claim (16x RAM = 32 GiB) then overflows the
-# 39-bit 4K kernel VA layout in kmem_range_init. Boot 2 GiB with a capped
-# vm_compression_limit boot-arg; --dram-mib selects the size here.
+# Default 512 MiB, the A5XELTE-proven size. The 2 GiB bank is not fully usable:
+# 2 GiB and 1984 MiB windows reproduce a write_pte_fast unaligned-PTE panic, so
+# 1792 MiB (0x70000000) is the largest 32 MiB-aligned window that ends exactly
+# at the 0x8F000000 trampoline page (the trampoline is then outside managed
+# RAM). --dram-mib selects the size; 2 GiB/1984 MiB tests also need
+# vm_compression_limit=1048576.
 DRAM_SIZE = 0x20000000
 FB_PHYS, FB_W, FB_H = 0xcc000000, 1440, 2960
 TIMEBASE = 26000000
