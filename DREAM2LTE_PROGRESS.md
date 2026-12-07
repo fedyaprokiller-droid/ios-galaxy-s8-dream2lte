@@ -396,3 +396,67 @@ rootfs provides it).
 Next: flash the 0126 4-core image and capture the first panic line. The new
 `panic` prints `v`/`virt` (not just `ptep`), so either the fix boots or the
 remaining caller is named directly.
+
+### 0127 console handoff, macos-15-intel startup failure, S8Bench installer (2026-12-07)
+
+The 1792 MiB userland with 0126 ran, but the DECON kept scanning out the
+loader console buffer: `a5fb_noconsole=1` only suppressed new lines from the
+first swap, and on the S8 that swap can arrive with an empty layer mask, so
+the boot log stayed painted over SpringBoard (`SWEET SURF: backboardd create
+id 4 1440x2960`). `xnu/patches/0127-dreamlte-fb-handoff.patch` (commit
+`c3512a7`, 3 hunks, 40 insertions) makes `AppleCLCD::start` parse both
+`a5fb_noconsole` and `sweetfb_noconsole`, set `sweet_console_muted`, clear the
+panel once at start and once on the first present, and leaves panics visible.
+
+The patch was validated against the authoritative post-0124
+`SweetFramebuffer.cpp`: applying 0046/0054/0056/0058/0061/0062/0067/0079/0088/
+0109/0118 then the committed LF 0124 blob produces a file whose git blob is
+`ec6b9da`, exactly the post-image hash 0124 declares. `git apply --check
+--whitespace=error-all` passes and the result is the 696-line target, byte for
+byte (Windows `core.autocrlf=true` had checked 0124 out as CRLF, which is why
+a plain working-tree apply failed).
+
+CI, in order:
+
+- push run `47900286238` and dispatch `47900556980` both ended
+  `startup_failure` with zero jobs after 1-2 minutes.
+- `shim` (Linux) on the same commit ran fine, so the account was not blocked;
+  dispatching `xnu` with `-f runner=macos-15` started normally.
+- `macos-15-intel` is therefore broken at startup (as of 2026-12-07 19:30 UTC).
+  `.github/workflows/xnu.yml` now defaults to `macos-15`; arm64 waits ~2.5
+  minutes and builds in ~10.
+
+Run `47900990551` (commit `c3512a7`, `macos-15`) succeeded. Its
+`kernel.development.a5xelte` is in `out/ci-xnu-47900990551/` (17 072 736 B,
+SHA-256 `8624a0b9d6399ab5241bd7d94f6b9ad90bd8fc7a13feeafd79c6d3e19a24a8be`)
+and contains the `PE_parse_boot_argn("sweetfb_noconsole")` literal, which the
+0126 kernel does not - 0127 was applied, not skipped. Segments are
+page-padded, so the file and payload sizes are unchanged from 0126.
+
+New images (same 12 368 B ADT, same loader, same 16 496 288 B payload size):
+
+| image | cores | SHA-256 |
+| --- | --- | --- |
+| `out/BOOT-dream2lte-0127-c4b-1792m.img` | 4 | `c5003d147159368c51daf23af6f65834099dc1704a49a9e76c749735e7e8d2a8` |
+| `out/BOOT-dream2lte-0127-c8-1792m.img` | 8 | `4379dabf6be8209721a8f06a01d5965e55baf6795a0313f900a6045ab58fe7ca` |
+
+The 4-core image was pushed to TWRP 3.7.1 and `dd`'d to `by-name/BOOT`
+(`sda7`); the 16 789 520-byte readback matched the hash above. It replaced
+`BOOT-dream2lte-fts3-c4b.img` (512 MiB), so the phone had not been running
+a 1792 MiB 0126 image when this session started.
+
+S8Bench installation: TWRP 3.7.1 is a 4.4.302 kernel with no `hfsplus` module
+(`/proc/filesystems` lists only ext/f2fs/vfat/fuse), so the old three-command
+`mount -t hfsplus` recipe cannot work. `tools/dreamlte/install-s8bench.ps1`
+now edits the root image offline in the ASoftware helper VM: it packs the
+`.ipa`, the guest script and `.job/*` into a tar, QEMU attaches the image as
+`d0`, the guest settles/fsck's the volume, extracts the app with the zip's
+Unix modes, installs `/Applications/S8Bench.app` (directory 0775 root:admin,
+binary 0755, files 644), deletes `com.apple.Accessibility.plist` and
+`com.apple.UIKit.plist`, renames the LaunchServices csstore to `*.stale`, and
+fsck's again. Tested end to end on a 512 MiB synthetic HFS+ image built and
+verified by two more helper jobs; the real 16 GiB image needs a `USERDATA`
+reflash, which is destructive and waits for confirmation.
+
+Next: confirm the console is gone on the flashed 4-core image, then flash the
+8-core one; then the 720x1480 target and Mali-G71 MP20.

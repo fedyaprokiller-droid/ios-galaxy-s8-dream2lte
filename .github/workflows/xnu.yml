@@ -16,8 +16,8 @@ on:
         description: make -k (collect all compile errors in one run)
         default: "true"
       runner:
-        description: GitHub-hosted runner label (macos-15-intel avoids the arm64 queue)
-        default: "macos-15-intel"
+        description: GitHub-hosted runner label (macos-15-intel fails at startup)
+        default: "macos-15"
   push:
     branches: [main, codex/a5xelte-bringup, s8-dreamlte]
     paths:
@@ -37,14 +37,14 @@ env:
 
 jobs:
   build:
-    # The default macos-15 label is an arm64 image; two runs in a row were
-    # cancelled after 15 min with "not acquired by Runner of type hosted"
-    # and a notice about macOS arm64 capacity. macos-15-intel is the x86_64
-    # pool and cross-builds the same arm64 kernel. Xcode on that image is
-    # 16.x as well; the step below picks the oldest installed one. kernel
-    # builds are architecture-independent, so the host arch does not matter.
-    # If Intel capacity is also tight, dispatch with runner=macos-15.
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    # 2026-12-07: every macos-15-intel run ended startup_failure with zero jobs
+    # (push and workflow_dispatch), while shim (Linux) and xnu on macos-15 ran
+    # normally and Actions permissions still read enabled. macos-15 has been
+    # the working pool since: arm64 waits ~2.5 min for a runner and the kernel
+    # is architecture-independent, so the host arch does not matter (Xcode on
+    # that image is 16.x as well; the step below picks the oldest installed
+    # one). Dispatch with runner=macos-15-intel only if arm64 has no capacity.
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
