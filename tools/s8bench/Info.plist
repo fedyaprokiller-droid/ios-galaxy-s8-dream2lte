@@ -10,6 +10,20 @@
 	<string>S8Bench</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.fedyaprokiller.s8bench</string>
+	<key>CFBundleIconFiles</key>
+	<array>
+		<string>S8BenchIcon</string>
+	</array>
+	<key>CFBundleIcons</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>S8BenchIcon</string>
+			</array>
+		</dict>
+	</dict>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>

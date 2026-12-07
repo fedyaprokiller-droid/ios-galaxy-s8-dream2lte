@@ -54,6 +54,7 @@ jobs:
             -o "build/$APP/S8Bench" \
             tools/s8bench/main.m
           cp tools/s8bench/Info.plist "build/$APP/Info.plist"
+          cp tools/s8bench/*.png "build/$APP/"
           printf 'APPL????' > "build/$APP/PkgInfo"
           plutil -lint "build/$APP/Info.plist"
           file "build/$APP/S8Bench"
