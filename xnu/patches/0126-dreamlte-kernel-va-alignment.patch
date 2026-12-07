@@ -1,0 +1,116 @@
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1846,6 +1846,18 @@
+ 	 */
+ 	gPhysSize = mem_size = ((gPhysBase + args->memSize) & ~PAGE_MASK) - gPhysBase;
+ 
++	/*
++	 * The S-Boot shim aligns topOfKernelData to the 4 KiB hardware page
++	 * only (loader.c: ba_pa = align_4k(...); topOfKernelData = ba_pa +
++	 * 0x1000).  When the kernel runs with a larger software page
++	 * (PAGE_SIZE > ARM_PGBYTES, the >1 GiB mixed 16K/4K configuration),
++	 * physmap_base, avail_start and every VA derived from them must be
++	 * PAGE_SIZE aligned.
++	 */
++	if (PAGE_SIZE > ARM_PGBYTES) {
++		args->topOfKernelData = round_page(args->topOfKernelData);
++	}
++
+ 	mem_actual = args->memSizeActual ? args->memSizeActual : mem_size;
+ 
+ 	if ((memory_size != 0) && (mem_size > memory_size)) {
+diff --git a/osfmk/arm/io_map.c b/osfmk/arm/io_map.c
+--- a/osfmk/arm/io_map.c
++++ b/osfmk/arm/io_map.c
+@@ -102,8 +102,9 @@
+ 		/*
+ 		 * VM is not initialized.  Grab memory.
+ 		 */
+-		start = virtual_space_start;
+-		virtual_space_start += round_page(size);
++		start = round_page(virtual_space_start);
++		/* Reserve what the mapping actually consumes, not just size. */
++		virtual_space_start = start + alloc_size;
+ 
+ 		assert(flags == VM_WIMG_WCOMB || flags == VM_WIMG_IO);
+ 
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -1770,6 +1770,13 @@
+ 	vm_size_t       ps;
+ 
+ 	ps = PAGE_SIZE;
++	if (TEST_PAGE_RATIO_4 && ((uintptr_t)virt & PAGE_MASK)) {
++		panic("%s: virt %p is not PAGE_SIZE aligned "
++		    "(start %p, end %p)",
++		    __FUNCTION__, (void *)virt,
++		    (void *)start, (void *)end);
++	}
++
+ 	while (start < end) {
+ 		kr = pmap_enter(kernel_pmap, virt, (ppnum_t)atop(start),
+ 		    prot, VM_PROT_NONE, flags, FALSE);
+@@ -1826,6 +1833,13 @@
+ 	tmplate |= ARM_PTE_NG;
+ #endif /* __ARM_KERNEL_PROTECT__ */
+ 
++	if (TEST_PAGE_RATIO_4 && ((uintptr_t)virt & PAGE_MASK)) {
++		panic("%s: virt %p is not PAGE_SIZE aligned "
++		    "(start %p, end %p)",
++		    __FUNCTION__, (void *)virt,
++		    (void *)start, (void *)end);
++	}
++
+ 	vaddr = virt;
+ 	paddr = start;
+ 	while (paddr < end) {
+@@ -1878,6 +1892,13 @@
+ #if __ARM_KERNEL_PROTECT__
+ 	tmplate |= ARM_PTE_NG;
+ #endif /* __ARM_KERNEL_PROTECT__ */
++
++	if (TEST_PAGE_RATIO_4 && ((uintptr_t)virt & PAGE_MASK)) {
++		panic("%s: virt %p is not PAGE_SIZE aligned "
++		    "(start %p, end %p)",
++		    __FUNCTION__, (void *)virt,
++		    (void *)start, (void *)end);
++	}
+ 
+ 	vaddr = virt;
+ 	paddr = start;
+@@ -2246,6 +2267,15 @@
+ 	free_tt_list = TT_FREE_ENTRY_NULL;
+ 	free_tt_count = 0;
+ 	free_tt_max = 0;
++
++	/*
++	 * In the mixed page-size configuration every kernel VA must be
++	 * backed by a PAGE_SIZE aligned page-table group.  The boot layout
++	 * only guarantees the hardware page size, so never trust vstart.
++	 */
++	if (PAGE_SIZE > ARM_PGBYTES) {
++		vstart = round_page(vstart);
++	}
+ 
+ 	virtual_space_start = vstart;
+ 	virtual_space_end = VM_MAX_KERNEL_ADDRESS;
+@@ -5884,6 +5914,17 @@
+ 	if ((v) & pt_attr_leaf_offmask(pt_attr)) {
+ 		panic("pmap_enter_options() pmap %p v 0x%llx",
+ 		    pmap, (uint64_t)v);
++	}
++
++	/*
++	 * pmap_enter_pte() -> write_pte_fast() writes a PAGE_RATIO group of
++	 * hardware PTEs in one shot.  In the >1 GiB 16K/4K configuration the
++	 * group must start on a software-page boundary; report the offending
++	 * VA here instead of the opaque ptep in write_pte_fast().
++	 */
++	if (TEST_PAGE_RATIO_4 && ((uintptr_t)v & PAGE_MASK)) {
++		panic("%s: pmap %p v %p is not PAGE_SIZE aligned",
++		    __FUNCTION__, pmap, (void *)v);
+ 	}
+ 
+ 	/* Only check kernel_pmap here as CPUWINDOWS only exists in kernel address space. */

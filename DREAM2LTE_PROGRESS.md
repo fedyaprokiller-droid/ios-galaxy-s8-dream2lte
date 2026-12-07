@@ -321,3 +321,39 @@ superseded by the 1792 MiB image above before it ran; the payload checks of the
 has not run on the phone. Two `macos-15` arm64 builds were cancelled for lack of
 runners, so the workflow now defaults to `macos-15-intel`. Full details, the ADT MPIDR map and the next stage are in
 `PROGRESS.md`.
+
+### 1792 MiB boot panic and the 1 GiB page-size switch (2026-12-07)
+
+Observation: the 4-core kernels embedded in
+`BOOT-dream2lte-fts3-c4b-{1g,2g,1984m,1792m}.img` are byte-identical
+(kernel-segment SHA-256 prefix `688ec62cd674ee5c`), so the DRAM window is the
+only variable between those boots. 2 GiB boots; 1984 MiB and 1792 MiB panic at
+boot in `write_pte_fast`, so this is not a monotonic ">1 GiB" limit.
+
+`osfmk/arm/arm_init.c` (`args->memSize > 1 GiB`) selects
+`PAGE_SHIFT_CONST = PAGE_MAX_SHIFT` (16 KiB). A5XELTE has 4 KiB hardware pages
+(`ARM_PGSHIFT == 12`, `__ARM_16K_PG__` is not defined), so above 1 GiB the
+kernel runs XNU's mixed mode: `PAGE_RATIO == 4` (`osfmk/arm/pmap/pmap.h`) and
+`write_pte_fast()` updates a 4-PTE group per software page. At <=1 GiB the same
+mapping is a single 4 KiB PTE and the group write never executes, which is why
+the 1 GiB images work.
+
+A `ptep & 0x1f == 8` failure means leaf index 1 mod 4, i.e. the faulting VA was
+4 KiB but not 16 KiB aligned; a 4 KiB offset of the page-table page itself
+would still be 32-byte aligned. The boot chain only guarantees 4 KiB alignment
+of the boot addresses: `shim/dreamlte/loader.c` sets
+`topOfKernelData = ba_pa + 4096`, and `arm_vm_init()` derives `physmap_base`,
+`avail_start` and the early `io_map()` range from it. Patch 0124 rounds
+`physmap_base` to a 32 MiB twig for DREAMLTE, which is why the tested layouts
+happen to hit the bad VA only for some window sizes.
+
+`0126-dreamlte-kernel-va-alignment.patch` rounds `topOfKernelData` and
+`pmap_bootstrap()`'s `vstart` to `PAGE_SIZE` in the mixed configuration, fixes
+`io_map()`'s startup reservation to consume `alloc_size` (it reserved only
+`round_page(size)`), and makes `pmap_enter()`, `pmap_map()` and
+`pmap_map_bd()` panic with the offending VA instead of the opaque PTE address.
+
+Next: rebuild through `xnu.yml` with 0126, flash the 1792 MiB 4-core image
+(payload parameters unchanged) and record the first panic line. If it still
+panics, the new message carries the exact `v`/`virt`; if it boots, test a
+respring (Larger Text) to see whether the 2 GiB userland panic remains.
