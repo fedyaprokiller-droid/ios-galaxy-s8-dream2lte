@@ -1,6 +1,6 @@
 # Galaxy S8+ (SM-G955F, dream2lte) - iOS 16.7.16 bring-up progress
 
-Last updated: 2026-12-07. Branch `main`, commit `9bdfa1b` (previous `06034c1`).
+Last updated: 2026-12-07. Branch `main`, commit `2fc83d0` (previous `f3c7ca3`).
 
 Derivative of the Galaxy S8 port (`Floppikrob/ios-galaxy-s8`). The phone is an
 Exynos 8895 (4x Cortex-A53 + 4x Mongoose M2), 4 GiB LPDDR4, UFS 2.1, GIC-400,
@@ -274,14 +274,14 @@ adb shell "dd if=/tmp/BOOT.img of=/dev/block/by-name/BOOT bs=1M && sync"
 
 Source: `tools/s8bench/main.m` (Objective-C, no `.xcodeproj`),
 `Info.plist`, `entitlements.plist`; CI: `.github/workflows/build-s8bench.yml`.
-Workflow run `47856906811` on `macos-15-intel` succeeded (job
-`146759141749`). Artifacts were copied to `out/apps/`:
+Workflow run `47858680961` on `macos-15-intel` succeeded (job
+`146766519361`). Artifacts were copied to `out/apps/`:
 
 | file | SHA-256 |
 | --- | --- |
-| `out/apps/S8Bench.ipa` | `0f1bc385d38da55e0903f5d6202445938f1287f276002fcf62f80ff4b0176ffd` |
-| `out/apps/S8Bench.app.zip` | `f1a227ee9d8681597f492017a75eab20c639ea66dfce7ad08ce594091ae4e690` |
-| `out/apps/S8Bench.app/S8Bench` (arm64 `MH_EXECUTE`) | `eeea8181f3208c8e051db708e2ed957dbb3a4a58de012458a95f93bbea2191ac` |
+| `out/apps/S8Bench.ipa` | `b8c0bee35d69e6489f7dd7aef32c8c3fc60e561855ac4c3aa43d9dced64fb52b` |
+| `out/apps/S8Bench.app.zip` | `b2e4007a7ead3555146d1f219b41f54835ba32673e5de5e68c668ca09cf44f9a` |
+| `out/apps/S8Bench.app/S8Bench` (arm64 `MH_EXECUTE`) | `2a43adf9f84a18a2c56b3db82b340de951790c858820213563e130a0b5a3085f` |
 
 Tabs: System (per-core `host_processor_info`, RAM/compression, uptime, panel,
 Metal), UI & Render (CADisplayLink FPS, gradient/blur/20 shadow cards/texture),

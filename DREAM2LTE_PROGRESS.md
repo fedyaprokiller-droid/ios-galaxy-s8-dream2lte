@@ -382,11 +382,11 @@ Both use `dram-base=0x880000000`, `dram-size=0x70000000`,
 differs. Neither has been flashed yet.
 
 `S8Bench.app` was added under `tools/s8bench/` with a separate workflow
-`.github/workflows/build-s8bench.yml`. Run `47856906811` succeeded and the
+`.github/workflows/build-s8bench.yml`. Run `47858680961` succeeded and the
 artifacts are in `out/apps/`: `S8Bench.ipa` (SHA-256
-`0f1bc385d38da55e0903f5d6202445938f1287f276002fcf62f80ff4b0176ffd`), the
+`b8c0bee35d69e6489f7dd7aef32c8c3fc60e561855ac4c3aa43d9dced64fb52b`), the
 arm64 `S8Bench.app` (binary SHA-256
-`eeea8181f3208c8e051db708e2ed957dbb3a4a58de012458a95f93bbea2191ac`) and
+`2a43adf9f84a18a2c56b3db82b340de951790c858820213563e130a0b5a3085f`) and
 `S8Bench.app.zip`. The five tabs cover System, UI & Render, Touch & Metal,
 Hardware & I/O and the IPA installer. `PROGRESS.md` has the three TWRP commands
 that copy the bundle into `/Applications` on the HFS+ USERDATA root; the icon is
