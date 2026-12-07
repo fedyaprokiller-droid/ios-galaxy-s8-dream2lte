@@ -319,8 +319,8 @@ static int S8Run(NSArray<NSString *> *args)
 	NSString *machine = S8SysctlString("hw.machine");
 	NSString *model = S8SysctlString("hw.model");
 
-	self.summaryLabel.text = [NSString stringWithFormat:@"%@ / %@  ·  %d cores (%d active)  ·  %@",
-	                          machine, model, ncpu, active, S8SysctlString("hw.cputype")];
+	self.summaryLabel.text = [NSString stringWithFormat:@"%@ / %@  ·  %d cores (%d active)",
+	                          machine, model, ncpu, active];
 
 	host_t host = mach_host_self();
 	vm_size_t pageSize = 0;
@@ -1085,6 +1085,7 @@ static UIImage *S8CheckerImage(void)
 		self.metalView.translatesAutoresizingMaskIntoConstraints = NO;
 		self.renderer = [[MetalTriangleRenderer alloc] initWithView:self.metalView];
 		self.metalView.delegate = self.renderer;
+		self.metalView.hidden = YES;
 		[self.view addSubview:self.metalView];
 		UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
 		[NSLayoutConstraint activateConstraints:@[
@@ -1096,6 +1097,7 @@ static UIImage *S8CheckerImage(void)
 		[self.metalView.superview bringSubviewToFront:self.metalButton];
 	}
 	self.metalView.hidden = !self.metalView.hidden;
+	self.metalView.paused = self.metalView.hidden;
 	[self.metalButton setTitle:(self.metalView.hidden ? @"Start Metal triangle" : @"Stop Metal triangle") forState:UIControlStateNormal];
 }
 
