@@ -1,0 +1,65 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index ec6b9da..d878c02 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -116,6 +116,7 @@ public:
+ 	OSArray      *fClients;
+ 	uint32_t      fSwapID;
+ 	bool          fConsolePaused;
++	bool          fFirstPresent;    /* panel cleared, no layer shown yet */
+ 	uint8_t       fPending[SWEET_FB_SWAP_REC_SIZE];     /* latest swap, not yet shown */
+ 	bool          fDirty;
+ 	uint32_t      fFlushTicks;    /* vsync ticks between panel copies */
+@@ -225,6 +226,32 @@ AppleCLCD::start(IOService *provider)
+ 	if (fPresentLock == NULL) {
+ 		return false;
+ 	}
++#if defined(ARM64_BOARD_CONFIG_A5XELTE)
++	/*
++	 * The DECON keeps scanning out the buffer the loader's text console
++	 * drew into. Mute the console here, not on the first present: on the
++	 * S8 the first swap can arrive with an empty layer mask, and until
++	 * then every kprintf line is painted over the GUI. Panics still draw
++	 * (serial_console.c checks panic_active()).
++	 */
++	int quiet = 0;
++	if (PE_parse_boot_argn("a5fb_noconsole", &quiet, sizeof(quiet)) && quiet) {
++		sweet_console_muted = 1;
++	}
++	quiet = 0;
++	if (PE_parse_boot_argn("sweetfb_noconsole", &quiet, sizeof(quiet)) && quiet) {
++		sweet_console_muted = 1;
++	}
++#endif
++	/*
++	 * Clear the panel at handoff: the console text and the loader's
++	 * markers live in this very buffer and no later present is guaranteed
++	 * to cover every pixel (layers may be partial). The panel shows black
++	 * until the first present.
++	 */
++	memset((void *)fPixels, 0, (size_t)fRowBytes * fHeight);
++	__asm__ volatile("dsb sy" ::: "memory");
++	fFirstPresent = false;
+ 	fVsync->setTimeoutUS(SWEET_FB_VSYNC_US);
+ 
+ 	setProperty(kIOUserClientClassKey, "IOMobileFramebufferUserClient");
+@@ -401,6 +428,19 @@ AppleCLCD::present(const uint8_t *rec)
+ 		}
+ 	}
+ 
++#if defined(ARM64_BOARD_CONFIG_A5XELTE)
++	/*
++	 * First present after handoff: clear once more, then copy the layers
++	 * below. This removes console text printed between start() and this
++	 * swap and makes a first swap with an empty mask end on a black
++	 * screen instead of the loader text.
++	 */
++	if (!fFirstPresent) {
++		fFirstPresent = true;
++		memset((void *)fPixels, 0, (size_t)fRowBytes * fHeight);
++	}
++#endif
++
+ 	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
+ 		uint32_t id = get32(rec, 0x54 + 4 * layer);
+ 		const uint8_t *a = rec + 0x64 + 16 * layer;
