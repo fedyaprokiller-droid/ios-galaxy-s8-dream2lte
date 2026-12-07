@@ -720,6 +720,8 @@ static UIImage *S8CheckerImage(void)
 @property (nonatomic, strong) CADisplayLink *displayLink;
 @property (nonatomic, copy) void (^touchHandler)(NSUInteger count, CGPoint point);
 - (instancetype)initWithFrame:(CGRect)frame;
+- (void)startAnimation;
+- (void)stopAnimation;
 @end
 
 @implementation TouchGridView
@@ -735,10 +737,23 @@ static UIImage *S8CheckerImage(void)
 		self.trails = [NSMutableArray array];
 		self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.08].CGColor;
 		self.layer.borderWidth = 1.0;
-		self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
-		[self.displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
 	}
 	return self;
+}
+
+- (void)startAnimation
+{
+	if (self.displayLink != nil) {
+		return;
+	}
+	self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+	[self.displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+}
+
+- (void)stopAnimation
+{
+	[self.displayLink invalidate];
+	self.displayLink = nil;
 }
 
 - (void)dealloc
@@ -1059,6 +1074,18 @@ static UIImage *S8CheckerImage(void)
 		[self.metalButton.heightAnchor constraintEqualToConstant:44.0f],
 		[self.metalButton.widthAnchor constraintEqualToConstant:190.0f],
 	]];
+}
+
+- (void)viewDidAppear:(BOOL)animated
+{
+	[super viewDidAppear:animated];
+	[self.grid startAnimation];
+}
+
+- (void)viewWillDisappear:(BOOL)animated
+{
+	[super viewWillDisappear:animated];
+	[self.grid stopAnimation];
 }
 
 - (void)toggleMetal
