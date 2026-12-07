@@ -65,7 +65,10 @@ Say "target: $Image ($([math]::Round($len/1GB,2)) GiB)"
 # helper VM unpacks into /work. Disk d0 is the image.
 $job = Join-Path ([IO.Path]::GetTempPath()) ("s8bench-job-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force (Join-Path $job '.job') | Out-Null
-Copy-Item $guest (Join-Path $job 'install-s8bench.sh')
+# The working tree may have CRLF (core.autocrlf=true); bash in the guest cannot
+# run a CRLF script, so write an LF copy into the job.
+$sh = ([IO.File]::ReadAllText($guest)) -replace "`r`n", "`n"
+[IO.File]::WriteAllText((Join-Path $job 'install-s8bench.sh'), $sh, (New-Object System.Text.UTF8Encoding $false))
 if ($Ipa) {
 	Say "staging $(Split-Path $Ipa -Leaf)"
 	Copy-Item $Ipa (Join-Path $job 'app.ipa')
