@@ -66,19 +66,22 @@ so the image is 16789520 B.
 | `BOOT-dream2lte-fts3-c4b.img` | 4 | 512 MiB | 60 Hz | `16acf26465265c9b34eb490c6ff8f16d644cfc3e716c48936143979f54125311` |
 | `BOOT-dream2lte-fts3-c8.img` | 8 | 512 MiB | 60 Hz | `fb0b35e906a92af1234cce9938dd0bb52f114b790e3122335e7baeeb8ca7af97` |
 | `BOOT-dream2lte-fts3-c8b.img` | 8 | 512 MiB | 60 Hz | `8e2da623f4acf38e12693eb891823d5d1dd7a56eaa1cb28cb7457d188b033d33` |
-| `BOOT-dream2lte-fts3-c8-1984m.img` | 8 | 1984 MiB | `sweetfb_hz=30` | pending CI kernel (run `47815980026`) |
+| `BOOT-dream2lte-fts3-c8-1984m.img` | 8 | 1984 MiB | `sweetfb_hz=30` | `3fbdde0edec221de6bda435b4c62b226e9430918631360b41b60fea11fbcfdb8` |
 
 Status:
 
 - `fts3-c4b-1984m` (4 core) is built and verified locally, not flashed yet
   (adb reported no attached device at build time).
+- `fts3-c8-1984m` (8 core) is built from the CI kernel (run `47821647485`,
+  kernel SHA-256 `5f4ef57a455162bd6f5cb96fcfbf44806a4ca2a5b6885520125a9bb275273e88`),
+  not flashed yet. Its payload is 48 bytes larger than the 4-core one, so the
+  image is still 16 789 520 B (the DT stays inside the same page).
 - `fts3-c4b-2g` is the image that booted the userland and later panicked on a
   respring; `fts3-c4b-1g` and `2g-x` are fallbacks.
 - `fts3-c4b`/`fts3-c8`/`fts3-c8b` are the 512 MiB bring-up images from the
   previous boot sessions. `c8b` demonstrated the 8-core scheduler panic.
-- The 8-core 1984 MiB image will be `BOOT-dream2lte-fts3-c8-1984m.img`; it uses
-  the same ADT and payload size, only `cpus=8`, the new kernel, and the hashes
-  differ.
+- `fts3-c8-1984m` uses the same ADT, `dram-base`/`dram-size` and boot args as the
+  4-core image; only `cpus=8`, the CI kernel and the hashes differ.
 
 Exact boot arguments (4 core; 8 core is identical with `cpus=8`):
 
@@ -197,9 +200,17 @@ python tools/dreamlte_mkboot.py BOOT-stock-dream2lte.img \
 
 The 8-core kernel comes from the `xnu` workflow (id `442758723`,
 `macos_version=13.5`, `kernel_config=DEVELOPMENT`,
-`machine_config=A5XELTE`). The build that includes `0125` is GitHub Actions run
-`47815980026` on commit `9ca06f9`; its `xnu-kernel` artifact contains
-`kernel.development.a5xelte` plus the ARMv8.0/LSE scan.
+`machine_config=A5XELTE`). Two `macos-15` (arm64) attempts were cancelled
+after 15 minutes with "The job was not acquired by Runner of type hosted" and
+a GitHub notice about macOS arm64 capacity, so the workflow now has a `runner`
+input that defaults to `macos-15-intel`; cross-building the arm64 kernel on
+x86_64 is unaffected. The successful build is run `47821647485` on commit
+`5cb1a21`; the `xnu-kernel` artifact contains `kernel.development.a5xelte`
+(SHA-256 `5f4ef57a…3e88`) plus the LSE scan.
+
+The LSE scan reports one hit in `<K256>`; the same hit is present in the
+flashed `fts3` and older `fts2` kernels, so it predates `0125` and is treated
+as a data-vs-code false positive rather than a new ARMv8.1 instruction.
 
 Flashing (TWRP, one image at a time):
 
@@ -232,7 +243,8 @@ adb shell "dd if=/tmp/BOOT.img of=/dev/block/by-name/BOOT bs=1M && sync"
 ## Not yet verified
 
 - The 4-core 1984 MiB image has not been flashed.
-- The 8-core kernel has not been built successfully yet and has never run.
+- The 8-core kernel builds successfully but has never run; the 8-core image has
+  not been flashed.
 - The Mongoose cluster-power and per-core DD sequence is from the vendor
   kernel and the loader probe; it has not been observed working.
 - The reason 2 GiB produces a `ptep & 0x1f == 0x08` is still unproven; the

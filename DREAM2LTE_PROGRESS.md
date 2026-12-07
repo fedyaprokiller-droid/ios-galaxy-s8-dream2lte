@@ -297,6 +297,11 @@ yet (no adb device at build time).
 `9ca06f9`): all eight CPUs are forced to logical cluster 0 so CLUTCH does not
 create a second `PSET_SMP` in `pset_node0`, and `SweetCPU` now runs the
 Mongoose cluster QCH/CLKSTOP/DD4/sequencer sequence plus the per-core DD write.
-The separate 8-core kernel is workflow run `47815980026`; it has not run on
-the phone. Full details, the ADT MPIDR map and the next stage are in
+The 8-core kernel built successfully as workflow run `47821647485` on commit
+`5cb1a21` (kernel SHA-256 `5f4ef57a...3e88`). The 8-core BOOT image is
+`out/BOOT-dream2lte-fts3-c8-1984m.img` (16 789 520 B, SHA-256
+`3fbdde0e...fdb8`); the payload checks confirm `cpus=8`, 1984 MiB and the
+`0125` marker. It has not run on the phone. Two `macos-15` arm64 builds were
+cancelled for lack of runners, so the workflow now defaults to
+`macos-15-intel`. Full details, the ADT MPIDR map and the next stage are in
 `PROGRESS.md`.
