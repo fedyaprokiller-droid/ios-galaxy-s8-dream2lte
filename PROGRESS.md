@@ -175,6 +175,7 @@ so both new images are 16789520 B.
 
 | image | cores | DRAM | kernel | SHA-256 |
 | --- | --- | --- | --- | --- |
+| `BOOT-dream2lte-0129-c8-1792m.img` | 8 | 1792 MiB | CI `47936153400` + 0129 | `e22fd4d1a8605515b036ea7f6c5dcbb0dc7db287389b6346fb80977cfccbc13f` |
 | `BOOT-dream2lte-0128-c8-1792m.img` | 8 | 1792 MiB | CI `47928617093` + 0128 | `21f9cbabdb36af3fece2791972b8f5b3e2a2e7becb051615fa2ab0d569b8e653` |
 | `BOOT-dream2lte-0127-c4b-1792m.img` | 4 | 1792 MiB | CI `47900990551` + 0127 | `c5003d147159368c51daf23af6f65834099dc1704a49a9e76c749735e7e8d2a8` |
 | `BOOT-dream2lte-0127-c8-1792m.img` | 8 | 1792 MiB | CI `47900990551` + 0127 | `4379dabf6be8209721a8f06a01d5965e55baf6795a0313f900a6045ab58fe7ca` |
@@ -214,9 +215,23 @@ Status:
 - `BOOT-dream2lte-0127-c8-1792m.img` is built and not flashed yet; it goes on
   after the 4-core display is recovered.
 - `BOOT-dream2lte-0128-c8-1792m.img` (payload 16 496 336 B, SHA-256
-  `43793e2b09647892b6f8531090661334e2d4afe1ad892425d267e2bd06020128`) is
-  built from the `47928617093` kernel and the byte-identical 0127 c8 cmdline.
-  It adds the `io_map()` VA rounding; not yet flashed or booted.
+  `43793e2b09647892b6f8531090661334e2d4afe1ad892425d267e2bd06020128`) was
+  flashed to `sda7` and read back byte-identical, but panicked at early boot in
+  `pmap_enter_options_internal` with a 4 KiB-only aligned VA (`0xffff...8d000`).
+  Its `io_map()` rounding was a no-op: `round_page()` uses `vm_page_size`
+  (4 KiB in this mixed 16K/4K configuration), not `PAGE_SIZE` (16 KiB).
+- `BOOT-dream2lte-0129-c8-1792m.img` (payload 16 495 856 B, SHA-256
+  `d173a82a5ca44f1476e1d4041a19140c518d48a31183486d046abba3c3db500c`) is the
+  real fix. 0129 adds `round_page_size()`/`trunc_page_size()` (based on
+  `PAGE_SIZE`) in `osfmk/mach/arm/vm_param.h` and applies them to every
+  boot-time kernel VA: `pmap_steal_memory_internal()`/`pmap_startup()`/
+  `vm_page_bootstrap()` (`vm_resident.c`), `pmap_bootstrap()`
+  (`avail_start`, `vstart`), `io_map()` (PA offset/size and both VA branches)
+  and the 0126 `topOfKernelData` rounding. Kernel from CI `47936153400`
+  (commit `bc16bc2`, `macos-15-intel`), SHA-256
+  `cebcd460a7a7d72e4bc548536a9cb8e7991fe68d3621edfb2e52d58a4e1472a9`; the
+  buildtree contains all 21 `round_page_size`/`trunc_page_size` uses. Flashed
+  to `sda7`; the 16 789 520-byte readback matched `e22fd4d1...bc13f`.
 - `fts3-c4b-2g` booted the userland and later panicked on a respring;
   `fts3-c4b-1g` and `2g-x` are the known-good fallbacks.
 - `fts3-c4b-1984m` panicked on reboot (`write_pte_fast`,
@@ -332,16 +347,16 @@ so hardware confirmation is still missing.
 python tools/mkadt_dreamlte.py --device dream2lte --canvas 1440x2960 \
   --dram-mib 1792 out/dream2lte-1792m.adt
 
-# payload: the 0128 CI kernel is used for both 4- and 8-core images
-python tools/mkpayload.py out/ci-xnu-47928617093/kernel.development.a5xelte \
-  out/dream2lte-1792m.adt out/payload-0128-c8-1792m.bin \
+# payload: the 0129 CI kernel is used for both 4- and 8-core images
+python tools/mkpayload.py out/ci-xnu-47936153400/kernel.development.a5xelte \
+  out/dream2lte-1792m.adt out/payload-0129-c8-1792m.bin \
   --cmdline "<boot args above, cpus=8>"
 
 # Samsung BOOT image (stock header/DTBH from s8plus-facts/twrp/)
 python tools/dreamlte_mkboot.py \
   "../s8plus-facts/twrp/BOOT-stock-dream2lte.img" \
-  shim/dreamlte/out/Image out/payload-0128-c8-1792m.bin \
-  out/BOOT-dream2lte-0128-c8-1792m.img
+  shim/dreamlte/out/Image out/payload-0129-c8-1792m.bin \
+  out/BOOT-dream2lte-0129-c8-1792m.img
 ```
 
 Kernels come from the `xnu` workflow (id `442758723`, `macos_version=13.5`,
@@ -351,11 +366,12 @@ so the default moved to `macos-15` (arm64). On 2026-12-08 the arm64 pool left
 push run `47925831510` queued for over three hours; it was cancelled and
 re-dispatched on Intel. `macos-15-intel` started in ~10 s and built in ~14 min,
 so that pool is healthy again and is the current choice for short builds.
-Dispatch with `-f runner=macos-15-intel`. The current build is run `47928617093`
-on commit `f2f7260`; its `xnu-kernel` artifact is
-`kernel.development.a5xelte` (17 072 784 B, SHA-256
-`65868b0cde6bcd53bd56030fd9c76fbfeabc0ec3c5331788f6ae668d0f6b3fb0`) plus the
-LSE scan. Previous 0127/0126 kernels are in `out/ci-xnu-47900990551/` and
+Dispatch with `-f runner=macos-15-intel`. The current build is run `47936153400`
+on commit `bc16bc2`; its `xnu-kernel` artifact is
+`kernel.development.a5xelte` (17 072 296 B, SHA-256
+`cebcd460a7a7d72e4bc548536a9cb8e7991fe68d3621edfb2e52d58a4e1472a9`) plus the
+LSE scan. Previous 0128/0127/0126 kernels are in `out/ci-xnu-47928617093/`,
+`out/ci-xnu-47900990551/` and
 `out/ci-xnu-47852577893/`. The older 8-core-only build was run `47821647485`
 on commit `5cb1a21` (`kernel.development.a5xelte`, SHA-256
 `5f4ef57a455162bd6f5cb96fcfbf44806a4ca2a5b6885520125a9bb275273e88`).
@@ -445,13 +461,13 @@ current iOS state, so confirm before flashing.
 
 ## Next stage
 
-1. Boot TWRP 3.7.1, `dd` `out/BOOT-dream2lte-0128-c8-1792m.img` to
-   `by-name/BOOT` (`sda7`), and read it back to the SHA-256 above. This is the
-   first 0128 image on the phone and the first 8-core 1792 MiB boot.
-2. Flash the four changed USERDATA chunks (v2 S8Bench, pristine prefs):
-   `tools\dreamlte\flash-chunks.ps1 -Image E:\hakios\ios16-s8bench.img
-   -Manifest E:\hakios\s8b-v2-changed.json -Progress
-   E:\hakios\s8b-v2-progress.txt`. Confirm the write; it resets the iOS state.
+1. Boot the already-flashed `out/BOOT-dream2lte-0129-c8-1792m.img` (`sda7`
+   readback `e22fd4d1...bc13f`) and confirm the early `pmap_enter` alignment
+   panic is gone. This is the first 0129 image on the phone and the first
+   8-core 1792 MiB boot.
+2. The four changed USERDATA chunks (v2 S8Bench, pristine prefs) are already
+   flashed and verified (`E:\hakios\s8b-v2-progress.txt`); no USERDATA write
+   is pending.
 3. Boot and confirm: 1792 MiB managed RAM, all eight CPUs check in
    (`startAll`/`ml_processor_register`) with no ticket-lock panic and no
    `write_pte_fast`/`is not PAGE_SIZE aligned` panic, the 1440x2960 BGRA path
@@ -474,9 +490,9 @@ current iOS state, so confirm before flashing.
 
 ## Not yet verified
 
-- `BOOT-dream2lte-0128-c8-1792m.img` is built and hashed but not flashed. The
-  `io_map()` rounding is compiled in (confirmed in the CI build tree), but no
-  boot has exercised it yet.
+- `BOOT-dream2lte-0128-c8-1792m.img` was flashed and panicked at early boot;
+  its `io_map()` rounding used 4 KiB `round_page()`. `BOOT-dream2lte-0129...`
+  is flashed and read back byte-identical, but has not booted yet.
 - The 8-core 0127 image is built but not flashed. The Mongoose cluster power
   and per-core DD sequence is still vendor-derived.
 - `BOOT-dream2lte-0127-c4b-1792m.img` is flashed and read back byte-identical.

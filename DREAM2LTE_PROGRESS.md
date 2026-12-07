@@ -526,6 +526,32 @@ cmdline is byte-identical to the proven 0127 c8 image (`cpus=8`,
 | `out/payload-0128-c8-1792m.bin` | 8 | 16 496 336 B | `43793e2b09647892b6f8531090661334e2d4afe1ad892425d267e2bd06020128` |
 | `out/BOOT-dream2lte-0128-c8-1792m.img` | 8 | 16 789 520 B | `21f9cbabdb36af3fece2791972b8f5b3e2a2e7becb051615fa2ab0d569b8e653` |
 
+**0129: kernel-page rounding (the real 0128 panic fix).** The 0128 image
+booted into `pmap_enter_options_internal: ... v 0xffff...8d000 is not
+PAGE_SIZE aligned`. Root cause: in the >1 GiB mixed-page configuration
+`vm_page_size` (and therefore `round_page()`/`trunc_page()`) stays at 4 KiB,
+while the pmap installs `PAGE_SIZE` (16 KiB) PTE groups. The early allocator
+`pmap_steal_memory_internal()` rounded its VA cursor with `round_page()`, so
+after the first non-page-multiple allocation every later mapping could land on
+a 4 KiB-only boundary; `io_map()`, `pmap_bootstrap()` and the 0126
+`topOfKernelData` rounding had the same defect. 0129 adds
+`round_page_size()`/`trunc_page_size()` in `osfmk/mach/arm/vm_param.h` and
+uses them for `pmap_steal_memory_internal()`, `pmap_startup()`,
+`vm_page_bootstrap()`, `pmap_bootstrap()` (`avail_start`, `vstart`),
+`io_map()` and `topOfKernelData`. CI run `47936153400` (commit `bc16bc2`,
+`macos-15-intel`) succeeded; `out/ci-xnu-47936153400/kernel.development.a5xelte`
+is 17 072 296 B, SHA-256
+`cebcd460a7a7d72e4bc548536a9cb8e7991fe68d3621edfb2e52d58a4e1472a9`. The
+buildtree confirms all uses are compiled in.
+
+| image | cores | size | SHA-256 |
+| --- | --- | --- | --- |
+| `out/payload-0129-c8-1792m.bin` | 8 | 16 495 856 B | `d173a82a5ca44f1476e1d4041a19140c518d48a31183486d046abba3c3db500c` |
+| `out/BOOT-dream2lte-0129-c8-1792m.img` | 8 | 16 789 520 B | `e22fd4d1a8605515b036ea7f6c5dcbb0dc7db287389b6346fb80977cfccbc13f` |
+
+The image was `dd`'d to `by-name/BOOT` (`sda7`) from TWRP 3.7.1; the exact
+16 789 520-byte readback matched `e22fd4d1...bc13f`.
+
 S8Bench v2 (commit `f2f7260`) rebuilt as `build-s8bench` run `47926545938`
 (`macos-15-intel`, success). It wraps the whole Hardware tab in `@try/@catch`
 (battery/IOPS, network/Wi-Fi, camera discovery/preview, `dealloc`), replaces
@@ -545,9 +571,9 @@ stays reset by the clean base). A 32 MiB manifest of the new 16 GiB image is
 `s8b.json`: `[0, 22, 215, 373]` (128 MiB, all with data) in
 `E:\hakios\s8b-v2-changed.json`.
 
-Next: boot TWRP, flash `BOOT-dream2lte-0128-c8-1792m.img` to `sda7`, flash the
-four changed USERDATA chunks (`flash-chunks.ps1 -Image
-E:\hakios\ios16-s8bench.img -Manifest E:\hakios\s8b-v2-changed.json -Progress
-E:\hakios\s8b-v2-progress.txt`), then confirm eight CPUs, 1792 MiB, no
-alignment panic, the S8Bench Hardware tab opening, Import listing IPAs and
-"System" unclipped. Both writes are destructive and wait for confirmation.
+Next: boot the already-flashed `BOOT-dream2lte-0129-c8-1792m.img`; the four
+changed USERDATA chunks (`flash-chunks.ps1 -Image E:\hakios\ios16-s8bench.img
+-Manifest E:\hakios\s8b-v2-changed.json -Progress
+E:\hakios\s8b-v2-progress.txt`) are already written and verified. Confirm eight
+CPUs, 1792 MiB, no alignment panic, the S8Bench Hardware tab opening, Import
+listing IPAs and "System" unclipped.
