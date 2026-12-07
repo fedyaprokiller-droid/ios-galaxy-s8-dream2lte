@@ -1,0 +1,30 @@
+diff --git a/osfmk/arm/io_map.c b/osfmk/arm/io_map.c
+--- a/osfmk/arm/io_map.c
++++ b/osfmk/arm/io_map.c
+@@ -118,6 +119,7 @@ io_map(
+ #endif
+ 	} else {
+ 		kma_flags_t kmaflags = KMA_NOFAIL | KMA_PAGEABLE;
++		vm_offset_t alloc_start;
+ 
+ 		if (unmappable) {
+ 			kmaflags |= KMA_DATA;
+@@ -125,8 +127,17 @@ io_map(
+ 			kmaflags |= KMA_PERMANENT;
+ 		}
+ 
++		/*
++		 * kmem_alloc() only aligns to the VM map page size, which stays
++		 * at the 4 KiB hardware page in the mixed 16K/4K (>1 GiB)
++		 * configuration.  pmap_map() installs PAGE_SIZE (16 KiB) PTE
++		 * groups, so round the returned VA up to a software page.  One
++		 * extra page keeps the rounded mapping inside the allocation.
++		 */
+ 		kmem_alloc(unmappable ? kernel_map : io_submap,
+-		    &start, alloc_size, kmaflags, VM_KERN_MEMORY_IOKIT);
++		    &alloc_start, alloc_size + PAGE_SIZE, kmaflags,
++		    VM_KERN_MEMORY_IOKIT);
++		start = round_page(alloc_start);
+ 		pmap_map(start, phys_addr, phys_addr + alloc_size, prot, flags);
+ 	}
+ 	return start + start_offset;
