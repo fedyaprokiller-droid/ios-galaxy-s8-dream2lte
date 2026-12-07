@@ -1151,7 +1151,11 @@ static UIImage *S8CheckerImage(void)
 	[super viewDidLoad];
 	self.title = @"Hardware & I/O";
 	self.view.backgroundColor = S8Background();
-	UIDevice.currentDevice.batteryMonitoringEnabled = YES;
+	@try {
+		UIDevice.currentDevice.batteryMonitoringEnabled = YES;
+	} @catch (NSException *exception) {
+		NSLog(@"S8Bench: battery monitoring unavailable: %@", exception.reason ?: exception.name);
+	}
 
 	UIStackView *stack = nil;
 	S8ScrollStack(self, &stack);
@@ -1247,7 +1251,11 @@ static UIImage *S8CheckerImage(void)
 {
 	[_timer invalidate];
 	[[NSNotificationCenter defaultCenter] removeObserver:self];
-	[_session stopRunning];
+	@try {
+		[_session stopRunning];
+	} @catch (NSException *exception) {
+		NSLog(@"S8Bench: camera stop failed: %@", exception.reason ?: exception.name);
+	}
 }
 
 - (void)viewDidLayoutSubviews
@@ -1299,113 +1307,140 @@ static UIImage *S8CheckerImage(void)
 
 - (void)refreshBattery
 {
-	UIDevice *device = UIDevice.currentDevice;
-	NSString *state = @"unknown";
-	switch (device.batteryState) {
-		case UIDeviceBatteryStateUnplugged: state = @"unplugged"; break;
-		case UIDeviceBatteryStateCharging: state = @"charging"; break;
-		case UIDeviceBatteryStateFull: state = @"full"; break;
-		default: break;
-	}
-	NSMutableString *text = [NSMutableString stringWithFormat:@"UIDevice: %.0f%% · %@",
-		device.batteryLevel < 0.0f ? -1.0 : device.batteryLevel * 100.0, state];
+	@try {
+		UIDevice *device = UIDevice.currentDevice;
+		NSString *state = @"unknown";
+		switch (device.batteryState) {
+			case UIDeviceBatteryStateUnplugged: state = @"unplugged"; break;
+			case UIDeviceBatteryStateCharging: state = @"charging"; break;
+			case UIDeviceBatteryStateFull: state = @"full"; break;
+			default: break;
+		}
+		NSMutableString *text = [NSMutableString stringWithFormat:@"UIDevice: %.0f%% · %@",
+			device.batteryLevel < 0.0f ? -1.0 : device.batteryLevel * 100.0, state];
 
-	NSDictionary *iops = [self IOPSBatteryDescription];
-	if (iops != nil) {
-		NSNumber *current = iops[@"Current Capacity"];
-		NSNumber *maximum = iops[@"Max Capacity"];
-		NSNumber *charging = iops[@"Is Charging"];
-		NSString *source = iops[@"Power Source State"];
-		[text appendFormat:@"\nIOPS: %@/%@ · charging %@ · %@",
-			current ?: @"?", maximum ?: @"?", charging.boolValue ? @"yes" : @"no", source ?: @"?"];
+		@try {
+			NSDictionary *iops = [self IOPSBatteryDescription];
+			if (iops != nil) {
+				NSNumber *current = iops[@"Current Capacity"];
+				NSNumber *maximum = iops[@"Max Capacity"];
+				NSNumber *charging = iops[@"Is Charging"];
+				NSString *source = iops[@"Power Source State"];
+				[text appendFormat:@"\nIOPS: %@/%@ · charging %@ · %@",
+					current ?: @"?", maximum ?: @"?", charging.boolValue ? @"yes" : @"no", source ?: @"?"];
+			} else {
+				[text appendString:@"\nIOPS: unavailable (no power-source service)"];
+			}
+		} @catch (NSException *exception) {
+			[text appendFormat:@"\nIOPS: failed (%@)", exception.reason ?: exception.name];
+		}
+		self.batteryLabel.text = text;
+	} @catch (NSException *exception) {
+		self.batteryLabel.text = [NSString stringWithFormat:@"battery probe failed: %@",
+			exception.reason ?: exception.name];
 	}
-	self.batteryLabel.text = text;
 }
 
 - (NSDictionary *)IOPSBatteryDescription
 {
-	static void *handle = NULL;
-	static dispatch_once_t once;
-	static CFTypeRef (*copyInfo)(void) = NULL;
-	static CFArrayRef (*copyList)(CFTypeRef) = NULL;
-	static CFDictionaryRef (*getDescription)(CFTypeRef, CFTypeRef) = NULL;
-	dispatch_once(&once, ^{
-		handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
-		if (handle != NULL) {
-			copyInfo = (CFTypeRef (*)(void))dlsym(handle, "IOPSCopyPowerSourcesInfo");
-			copyList = (CFArrayRef (*)(CFTypeRef))dlsym(handle, "IOPSCopyPowerSourcesList");
-			getDescription = (CFDictionaryRef (*)(CFTypeRef, CFTypeRef))dlsym(handle, "IOPSGetPowerSourceDescription");
+	@try {
+		static void *handle = NULL;
+		static dispatch_once_t once;
+		static CFTypeRef (*copyInfo)(void) = NULL;
+		static CFArrayRef (*copyList)(CFTypeRef) = NULL;
+		static CFDictionaryRef (*getDescription)(CFTypeRef, CFTypeRef) = NULL;
+		dispatch_once(&once, ^{
+			handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+			if (handle != NULL) {
+				copyInfo = (CFTypeRef (*)(void))dlsym(handle, "IOPSCopyPowerSourcesInfo");
+				copyList = (CFArrayRef (*)(CFTypeRef))dlsym(handle, "IOPSCopyPowerSourcesList");
+				getDescription = (CFDictionaryRef (*)(CFTypeRef, CFTypeRef))dlsym(handle, "IOPSGetPowerSourceDescription");
+			}
+		});
+		if (copyInfo == NULL || copyList == NULL || getDescription == NULL) {
+			return nil;
 		}
-	});
-	if (copyInfo == NULL || copyList == NULL || getDescription == NULL) {
-		return nil;
-	}
-	CFTypeRef info = copyInfo();
-	if (info == NULL) {
-		return nil;
-	}
-	CFArrayRef list = copyList(info);
-	NSDictionary *result = nil;
-	if (list != NULL) {
-		NSArray *sources = CFBridgingRelease(list);
-		for (id source in sources) {
-			CFDictionaryRef description = getDescription(info, (__bridge CFTypeRef)source);
-			if (description != NULL) {
-				result = CFBridgingRelease(description);
-				break;
+		CFTypeRef info = copyInfo();
+		if (info == NULL) {
+			return nil;
+		}
+		CFArrayRef list = copyList(info);
+		NSDictionary *result = nil;
+		if (list != NULL) {
+			NSArray *sources = CFBridgingRelease(list);
+			for (id source in sources) {
+				CFDictionaryRef description = getDescription(info, (__bridge CFTypeRef)source);
+				if (description != NULL) {
+					result = CFBridgingRelease(description);
+					break;
+				}
 			}
 		}
+		CFRelease(info);
+		return result;
+	} @catch (NSException *exception) {
+		NSLog(@"S8Bench: IOPS battery probe failed: %@", exception.reason ?: exception.name);
+		return nil;
 	}
-	CFRelease(info);
-	return result;
 }
 
 - (void)refreshNetwork
 {
-	NSMutableString *v4 = [NSMutableString string];
-	NSMutableString *v6 = [NSMutableString string];
-	struct ifaddrs *head = NULL;
-	if (getifaddrs(&head) == 0) {
-		for (struct ifaddrs *ifa = head; ifa != NULL; ifa = ifa->ifa_next) {
-			if (ifa->ifa_addr == NULL) {
-				continue;
+	@try {
+		NSMutableString *v4 = [NSMutableString string];
+		NSMutableString *v6 = [NSMutableString string];
+		struct ifaddrs *head = NULL;
+		if (getifaddrs(&head) == 0) {
+			for (struct ifaddrs *ifa = head; ifa != NULL; ifa = ifa->ifa_next) {
+				if (ifa->ifa_addr == NULL) {
+					continue;
+				}
+				NSString *name = [NSString stringWithUTF8String:ifa->ifa_name] ?: @"?";
+				if (![name isEqualToString:@"en0"] && ![name isEqualToString:@"pdp_ip0"]) {
+					continue;
+				}
+				char host[INET6_ADDRSTRLEN] = {0};
+				if (ifa->ifa_addr->sa_family == AF_INET) {
+					struct sockaddr_in *addr = (struct sockaddr_in *)ifa->ifa_addr;
+					inet_ntop(AF_INET, &addr->sin_addr, host, sizeof(host));
+					[v4 appendFormat:@"%@=%s ", name, host];
+				} else if (ifa->ifa_addr->sa_family == AF_INET6) {
+					struct sockaddr_in6 *addr = (struct sockaddr_in6 *)ifa->ifa_addr;
+					inet_ntop(AF_INET6, &addr->sin6_addr, host, sizeof(host));
+					[v6 appendFormat:@"%@=%s ", name, host];
+				}
 			}
-			NSString *name = [NSString stringWithUTF8String:ifa->ifa_name] ?: @"?";
-			if (![name isEqualToString:@"en0"] && ![name isEqualToString:@"pdp_ip0"]) {
-				continue;
-			}
-			char host[INET6_ADDRSTRLEN] = {0};
-			if (ifa->ifa_addr->sa_family == AF_INET) {
-				struct sockaddr_in *addr = (struct sockaddr_in *)ifa->ifa_addr;
-				inet_ntop(AF_INET, &addr->sin_addr, host, sizeof(host));
-				[v4 appendFormat:@"%@=%s ", name, host];
-			} else if (ifa->ifa_addr->sa_family == AF_INET6) {
-				struct sockaddr_in6 *addr = (struct sockaddr_in6 *)ifa->ifa_addr;
-				inet_ntop(AF_INET6, &addr->sin6_addr, host, sizeof(host));
-				[v6 appendFormat:@"%@=%s ", name, host];
-			}
+			freeifaddrs(head);
 		}
-		freeifaddrs(head);
-	}
-	SCNetworkReachabilityRef reachability = SCNetworkReachabilityCreateWithName(NULL, "apple.com");
-	SCNetworkReachabilityFlags flags = 0;
-	BOOL reachable = NO;
-	if (reachability != NULL) {
-		reachable = SCNetworkReachabilityGetFlags(reachability, &flags);
-		CFRelease(reachability);
-	}
-	self.networkLabel.text = [NSString stringWithFormat:
-		@"IPv4: %@\nIPv6: %@\nReachability: %@ (flags 0x%x)",
-		v4.length ? v4 : @"none", v6.length ? v6 : @"none",
-		reachable ? @"apple.com reachable" : @"no route", flags];
+		SCNetworkReachabilityRef reachability = SCNetworkReachabilityCreateWithName(NULL, "apple.com");
+		SCNetworkReachabilityFlags flags = 0;
+		BOOL reachable = NO;
+		if (reachability != NULL) {
+			reachable = SCNetworkReachabilityGetFlags(reachability, &flags);
+			CFRelease(reachability);
+		}
+		self.networkLabel.text = [NSString stringWithFormat:
+			@"IPv4: %@\nIPv6: %@\nReachability: %@ (flags 0x%x)",
+			v4.length ? v4 : @"none", v6.length ? v6 : @"none",
+			reachable ? @"apple.com reachable" : @"no route", flags];
 
-	CFDictionaryRef wifi = CNCopyCurrentNetworkInfo(CFSTR("en0"));
-	if (wifi != NULL) {
-		NSDictionary *info = CFBridgingRelease(wifi);
-		self.wifiLabel.text = [NSString stringWithFormat:@"Wi-Fi: %@ (%@) · en0",
-			info[@"SSID"] ?: @"?", info[@"BSSID"] ?: @"?"];
-	} else {
-		self.wifiLabel.text = @"Wi-Fi: SSID unavailable (no entitlement / interface down)";
+		@try {
+			CFDictionaryRef wifi = CNCopyCurrentNetworkInfo(CFSTR("en0"));
+			if (wifi != NULL) {
+				NSDictionary *info = CFBridgingRelease(wifi);
+				self.wifiLabel.text = [NSString stringWithFormat:@"Wi-Fi: %@ (%@) · en0",
+					info[@"SSID"] ?: @"?", info[@"BSSID"] ?: @"?"];
+			} else {
+				self.wifiLabel.text = @"Wi-Fi: SSID unavailable (no entitlement / interface down)";
+			}
+		} @catch (NSException *exception) {
+			self.wifiLabel.text = [NSString stringWithFormat:@"Wi-Fi: probe failed (%@)",
+				exception.reason ?: exception.name];
+		}
+	} @catch (NSException *exception) {
+		self.networkLabel.text = [NSString stringWithFormat:@"network probe failed: %@",
+			exception.reason ?: exception.name];
+		self.wifiLabel.text = @"Wi-Fi: unavailable";
 	}
 }
 
@@ -1432,34 +1467,46 @@ static UIImage *S8CheckerImage(void)
 
 - (void)refreshCameras
 {
-	NSArray<AVCaptureDeviceType> *types = @[
-		AVCaptureDeviceTypeBuiltInWideAngleCamera,
-		AVCaptureDeviceTypeBuiltInUltraWideCamera,
-		AVCaptureDeviceTypeBuiltInTelephotoCamera,
-	];
-	AVCaptureDeviceDiscoverySession *session = [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:types
-		mediaType:AVMediaTypeVideo position:AVCaptureDevicePositionUnspecified];
-	NSMutableArray<NSString *> *names = [NSMutableArray array];
-	for (AVCaptureDevice *device in session.devices) {
-		NSString *position = @"?";
-		switch (device.position) {
-			case AVCaptureDevicePositionBack: position = @"back"; break;
-			case AVCaptureDevicePositionFront: position = @"front"; break;
-			default: position = @"unspecified"; break;
+	@try {
+		NSArray<AVCaptureDeviceType> *types = @[
+			AVCaptureDeviceTypeBuiltInWideAngleCamera,
+			AVCaptureDeviceTypeBuiltInUltraWideCamera,
+			AVCaptureDeviceTypeBuiltInTelephotoCamera,
+		];
+		AVCaptureDeviceDiscoverySession *session = [AVCaptureDeviceDiscoverySession discoverySessionWithDeviceTypes:types
+			mediaType:AVMediaTypeVideo position:AVCaptureDevicePositionUnspecified];
+		if (session == nil) {
+			self.cameraLabel.text = @"no cameras (AVCaptureDeviceDiscoverySession unavailable)";
+			return;
 		}
-		[names addObject:[NSString stringWithFormat:@"%@ (%@)", device.localizedName, position]];
+		NSMutableArray<NSString *> *names = [NSMutableArray array];
+		for (AVCaptureDevice *device in session.devices) {
+			if (device == nil) {
+				continue;
+			}
+			NSString *position = @"?";
+			switch (device.position) {
+				case AVCaptureDevicePositionBack: position = @"back"; break;
+				case AVCaptureDevicePositionFront: position = @"front"; break;
+				default: position = @"unspecified"; break;
+			}
+			[names addObject:[NSString stringWithFormat:@"%@ (%@)", device.localizedName ?: @"?", position]];
+		}
+		AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
+		NSString *auth = @"unknown";
+		switch (status) {
+			case AVAuthorizationStatusAuthorized: auth = @"authorized"; break;
+			case AVAuthorizationStatusDenied: auth = @"denied"; break;
+			case AVAuthorizationStatusRestricted: auth = @"restricted"; break;
+			case AVAuthorizationStatusNotDetermined: auth = @"not determined"; break;
+		}
+		self.cameraLabel.text = [NSString stringWithFormat:@"%@ · permission %@\n%@",
+			names.count ? [NSString stringWithFormat:@"%lu device(s)", (unsigned long)names.count] : @"no cameras",
+			auth, names.count ? [names componentsJoinedByString:@"\n"] : @"no capture devices reported by AVFoundation"];
+	} @catch (NSException *exception) {
+		self.cameraLabel.text = [NSString stringWithFormat:@"camera probe failed: %@\n(the capture service is not present in this rootfs)",
+			exception.reason ?: exception.name];
 	}
-	AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo];
-	NSString *auth = @"unknown";
-	switch (status) {
-		case AVAuthorizationStatusAuthorized: auth = @"authorized"; break;
-		case AVAuthorizationStatusDenied: auth = @"denied"; break;
-		case AVAuthorizationStatusRestricted: auth = @"restricted"; break;
-		case AVAuthorizationStatusNotDetermined: auth = @"not determined"; break;
-	}
-	self.cameraLabel.text = [NSString stringWithFormat:@"%@ · permission %@\n%@",
-		names.count ? [NSString stringWithFormat:@"%lu device(s)", (unsigned long)names.count] : @"no cameras",
-		auth, names.count ? [names componentsJoinedByString:@"\n"] : @"AVCaptureDeviceDiscoverySession returned an empty list"];
 }
 
 - (void)toggleCamera
@@ -1473,54 +1520,148 @@ static UIImage *S8CheckerImage(void)
 		return;
 	}
 	[self appendLog:@"camera permission request..."];
-	[AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {
-		dispatch_async(dispatch_get_main_queue(), ^{
-			if (!granted) {
-				[self appendLog:@"camera access denied"];
-				return;
-			}
-			[self startCameraPreview];
-		});
-	}];
+	@try {
+		[AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted) {
+			dispatch_async(dispatch_get_main_queue(), ^{
+				if (!granted) {
+					[self appendLog:@"camera access denied"];
+					return;
+				}
+				[self startCameraPreview];
+			});
+		}];
+	} @catch (NSException *exception) {
+		[self appendLog:@"camera request failed: %@", exception.reason ?: exception.name];
+	}
 }
 
 - (void)startCameraPreview
 {
-	AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithDeviceType:AVCaptureDeviceTypeBuiltInWideAngleCamera
-		mediaType:AVMediaTypeVideo position:AVCaptureDevicePositionBack];
-	if (device == nil) {
-		[self appendLog:@"no back wide camera"];
-		return;
-	}
-	NSError *error = nil;
-	AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
-	if (input == nil) {
-		[self appendLog:@"camera input failed: %@", error.localizedDescription];
-		return;
-	}
-	AVCaptureSession *session = [[AVCaptureSession alloc] init];
-	[session beginConfiguration];
-	session.sessionPreset = AVCaptureSessionPreset1280x720;
-	if ([session canAddInput:input]) {
-		[session addInput:input];
-	}
-	[session commitConfiguration];
-	self.session = session;
-	self.previewLayer = [AVCaptureVideoPreviewLayer layerWithSession:session];
-	self.previewLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
-	self.previewLayer.frame = self.previewContainer.bounds;
-	[self.previewContainer.layer addSublayer:self.previewLayer];
-	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-		[session startRunning];
-		dispatch_async(dispatch_get_main_queue(), ^{
-			[self appendLog:@"camera preview started: %@", device.localizedName];
+	@try {
+		AVCaptureDevice *device = [AVCaptureDevice defaultDeviceWithDeviceType:AVCaptureDeviceTypeBuiltInWideAngleCamera
+			mediaType:AVMediaTypeVideo position:AVCaptureDevicePositionBack];
+		if (device == nil) {
+			[self appendLog:@"no back wide camera"];
+			return;
+		}
+		NSError *error = nil;
+		AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:device error:&error];
+		if (input == nil) {
+			[self appendLog:@"camera input failed: %@", error.localizedDescription ?: @"unknown error"];
+			return;
+		}
+		AVCaptureSession *session = [[AVCaptureSession alloc] init];
+		[session beginConfiguration];
+		if ([session canSetSessionPreset:AVCaptureSessionPreset1280x720]) {
+			session.sessionPreset = AVCaptureSessionPreset1280x720;
+		}
+		if ([session canAddInput:input]) {
+			[session addInput:input];
+		}
+		[session commitConfiguration];
+		self.session = session;
+		self.previewLayer = [AVCaptureVideoPreviewLayer layerWithSession:session];
+		self.previewLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
+		self.previewLayer.frame = self.previewContainer.bounds;
+		[self.previewContainer.layer addSublayer:self.previewLayer];
+		dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+			@try {
+				[session startRunning];
+			} @catch (NSException *exception) {
+				[self appendLog:@"camera start failed: %@", exception.reason ?: exception.name];
+			}
+			dispatch_async(dispatch_get_main_queue(), ^{
+				[self appendLog:@"camera preview started: %@", device.localizedName ?: @"?"];
+			});
 		});
-	});
+	} @catch (NSException *exception) {
+		[self appendLog:@"camera preview failed: %@", exception.reason ?: exception.name];
+	}
 }
 
 @end
 
 #pragma mark - Tab 5: IPA Installer
+
+/*
+ * The rootfs is mounted read-only by default on this port.  The installer
+ * needs /Applications writable, so try `mount -u -w /` through every mount
+ * binary the rootfs might carry.  Returns YES when a remount command
+ * succeeded; `detail` always receives what was tried.
+ */
+static BOOL S8RemountRootReadWrite(NSString **detail)
+{
+	static NSArray<NSArray<NSString *> *> *candidates;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		candidates = @[
+			@[@"/sbin/mount", @"-u", @"-w", @"/"],
+			@[@"/usr/bin/mount", @"-u", @"-w", @"/"],
+			@[@"/bin/mount", @"-u", @"-w", @"/"],
+			@[@"/usr/sbin/mount", @"-u", @"-w", @"/"],
+		];
+	});
+	NSMutableArray<NSString *> *tried = [NSMutableArray array];
+	for (NSArray<NSString *> *args in candidates) {
+		if (access(args.firstObject.fileSystemRepresentation, X_OK) != 0) {
+			continue;
+		}
+		int status = S8Run(args);
+		[tried addObject:[NSString stringWithFormat:@"%@=%d", args.firstObject, status]];
+		if (status == 0) {
+			if (detail != NULL) {
+				*detail = [tried componentsJoinedByString:@", "];
+			}
+			return YES;
+		}
+	}
+	if (detail != NULL) {
+		*detail = tried.count ? [tried componentsJoinedByString:@", "] : @"mount binary not found";
+	}
+	return NO;
+}
+
+/*
+ * Enumerate .ipa files that are already on the device.  There is no
+ * UIDocumentPicker in this stripped rootfs, so the Import button offers this
+ * list instead of asking a missing extension for a file.
+ */
+static NSArray<NSString *> *S8IPACandidates(NSString *installDirectory)
+{
+	NSMutableArray<NSString *> *paths = [NSMutableArray array];
+	NSMutableSet<NSString *> *seen = [NSMutableSet set];
+	NSMutableArray<NSString *> *directories = [NSMutableArray array];
+	if (installDirectory.length != 0) {
+		[directories addObject:installDirectory];
+	}
+	for (NSString *directory in @[@"/var/mobile/Documents/IPA", @"/var/mobile/Documents",
+	    @"/var/mobile/Downloads", @"/tmp", NSTemporaryDirectory() ?: @"/tmp"]) {
+		if (directory.length != 0 && ![directories containsObject:directory]) {
+			[directories addObject:directory];
+		}
+	}
+	NSFileManager *fm = [NSFileManager defaultManager];
+	for (NSString *directory in directories) {
+		for (NSString *name in [fm contentsOfDirectoryAtPath:directory error:NULL]) {
+			if (![name.pathExtension.lowercaseString isEqualToString:@"ipa"]) {
+				continue;
+			}
+			NSString *full = [directory stringByAppendingPathComponent:name];
+			BOOL isDirectory = NO;
+			if (![fm fileExistsAtPath:full isDirectory:&isDirectory] || isDirectory) {
+				continue;
+			}
+			NSString *key = full.stringByStandardizingPath;
+			if ([seen containsObject:key]) {
+				continue;
+			}
+			[seen addObject:key];
+			[paths addObject:full];
+		}
+	}
+	[paths sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+	return paths;
+}
 
 static uint16_t S8Read16(const uint8_t *p)
 {
@@ -1695,7 +1836,7 @@ static BOOL S8RegisterBundle(NSString *path)
 	return ((BOOL (*)(id, SEL, id))objc_msgSend)(workspace, registerSelector, url);
 }
 
-@interface IPAInstallerViewController : UIViewController <UITableViewDataSource, UITableViewDelegate, UIDocumentPickerDelegate>
+@interface IPAInstallerViewController : UIViewController <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) UITableView *tableView;
 @property (nonatomic, strong) UITextView *logView;
 @property (nonatomic, strong) UILabel *pathLabel;
@@ -1721,7 +1862,7 @@ static BOOL S8RegisterBundle(NSString *path)
 	if ([fm isWritableFileAtPath:preferred]) {
 		self.ipaDirectory = preferred;
 	} else {
-		NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+		NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
 		self.ipaDirectory = [documents stringByAppendingPathComponent:@"IPA"];
 		[fm createDirectoryAtPath:self.ipaDirectory withIntermediateDirectories:YES attributes:nil error:NULL];
 	}
@@ -1769,8 +1910,9 @@ static BOOL S8RegisterBundle(NSString *path)
 		[self.logView.heightAnchor constraintEqualToConstant:190.0f],
 	]];
 
-	[self appendLog:@"IPA installer ready"];
-	[self appendLog:@"rootfs /Applications writability: %@",
+	[self appendLog:@"IPA installer ready v2"];
+	[self appendLog:@"install folder: %@", self.ipaDirectory];
+	[self appendLog:@"rootfs /Applications writability: %@ (Import/install remounts / rw)",
 		[[NSFileManager defaultManager] isWritableFileAtPath:@"/Applications"] ? @"yes" : @"no"];
 	[self refreshList];
 }
@@ -1812,35 +1954,51 @@ static BOOL S8RegisterBundle(NSString *path)
 
 - (void)importTapped
 {
-	UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-		initWithDocumentTypes:@[@"com.apple.itunes.ipa", @"public.data"]
-		inMode:UIDocumentPickerModeImport];
-	picker.delegate = self;
-	picker.allowsMultipleSelection = NO;
-	[self presentViewController:picker animated:YES completion:nil];
+	NSArray<NSString *> *candidates = S8IPACandidates(self.ipaDirectory);
+	if (candidates.count == 0) {
+		UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"No IPA files found"
+			message:@"Copy .ipa files into /var/mobile/Documents/IPA/ or /tmp/ (Filza, scp, or the helper VM), then tap Import again."
+			preferredStyle:UIAlertControllerStyleAlert];
+		[alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+		[self presentViewController:alert animated:YES completion:nil];
+		return;
+	}
+
+	NSFileManager *fm = [NSFileManager defaultManager];
+	UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"Import IPA"
+		message:@"Files already on this device"
+		preferredStyle:UIAlertControllerStyleActionSheet];
+	for (NSString *path in candidates) {
+		NSDictionary *attributes = [fm attributesOfItemAtPath:path error:NULL];
+		double megabytes = [attributes[NSFileSize] unsignedLongLongValue] / 1048576.0;
+		NSString *title = [NSString stringWithFormat:@"%@ · %.1f MB", path.lastPathComponent, megabytes];
+		[sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault
+			handler:^(UIAlertAction *action) {
+				(void)action;
+				[self importFile:path];
+			}]];
+	}
+	[sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+	sheet.popoverPresentationController.barButtonItem = self.navigationItem.rightBarButtonItem;
+	[self presentViewController:sheet animated:YES completion:nil];
 }
 
-- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls
+- (void)importFile:(NSString *)path
 {
-	(void)controller;
 	NSFileManager *fm = [NSFileManager defaultManager];
-	for (NSURL *url in urls) {
-		BOOL scoped = [url startAccessingSecurityScopedResource];
-		NSString *name = url.lastPathComponent;
-		if (name.length == 0) {
-			name = [NSString stringWithFormat:@"import-%@.ipa", NSUUID.UUID.UUIDString];
-		}
-		NSString *destination = [self.ipaDirectory stringByAppendingPathComponent:name];
+	NSString *name = path.lastPathComponent;
+	NSString *destination = [self.ipaDirectory stringByAppendingPathComponent:name];
+	if ([[path stringByStandardizingPath] isEqualToString:[destination stringByStandardizingPath]]) {
+		[self appendLog:@"%@ is already in the install folder", name];
+	} else {
 		NSError *error = nil;
 		[fm removeItemAtPath:destination error:NULL];
-		if ([fm copyItemAtURL:url toURL:[NSURL fileURLWithPath:destination] error:&error]) {
+		if ([fm copyItemAtPath:path toPath:destination error:&error]) {
+			NSDictionary *attributes = [fm attributesOfItemAtPath:destination error:NULL];
 			[self appendLog:@"imported %@ (%llu bytes)", name,
-				(unsigned long long)[[fm attributesOfItemAtPath:destination error:NULL][NSFileSize] unsignedLongLongValue]];
+				(unsigned long long)[attributes[NSFileSize] unsignedLongLongValue]];
 		} else {
-			[self appendLog:@"import failed: %@", error.localizedDescription];
-		}
-		if (scoped) {
-			[url stopAccessingSecurityScopedResource];
+			[self appendLog:@"import failed: %@", error.localizedDescription ?: @"unknown error"];
 		}
 	}
 	[self refreshList];
@@ -1884,84 +2042,90 @@ static BOOL S8RegisterBundle(NSString *path)
 	self.installing = YES;
 	[self appendLog:@"installing %@", path.lastPathComponent];
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-		NSFileManager *fm = [NSFileManager defaultManager];
-		NSData *data = [NSData dataWithContentsOfFile:path options:0 error:NULL];
-		if (data == nil) {
-			[self appendLog:@"cannot read IPA"];
-			self.installing = NO;
-			return;
-		}
-		NSString *temporary = [NSTemporaryDirectory() stringByAppendingPathComponent:
-			[@"s8bench-" stringByAppendingString:NSUUID.UUID.UUIDString]];
-		NSError *error = nil;
-		if (!S8ExtractZip(data, temporary, &error)) {
-			[self appendLog:@"unzip failed: %@", error.localizedDescription];
-			self.installing = NO;
-			return;
-		}
-		NSString *payload = [temporary stringByAppendingPathComponent:@"Payload"];
-		NSString *appName = nil;
-		for (NSString *item in [fm contentsOfDirectoryAtPath:payload error:NULL]) {
-			if ([item.pathExtension.lowercaseString isEqualToString:@"app"]) {
-				appName = item;
-				break;
+		@try {
+			NSFileManager *fm = [NSFileManager defaultManager];
+			NSData *data = [NSData dataWithContentsOfFile:path options:0 error:NULL];
+			if (data == nil) {
+				[self appendLog:@"cannot read IPA"];
+				return;
 			}
-		}
-		if (appName == nil) {
-			for (NSString *item in [fm contentsOfDirectoryAtPath:temporary error:NULL]) {
+			NSString *temporary = [NSTemporaryDirectory() stringByAppendingPathComponent:
+				[@"s8bench-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+			NSError *error = nil;
+			if (!S8ExtractZip(data, temporary, &error)) {
+				[self appendLog:@"unzip failed: %@", error.localizedDescription ?: @"unknown error"];
+				return;
+			}
+			NSString *payload = [temporary stringByAppendingPathComponent:@"Payload"];
+			NSString *appName = nil;
+			for (NSString *item in [fm contentsOfDirectoryAtPath:payload error:NULL]) {
 				if ([item.pathExtension.lowercaseString isEqualToString:@"app"]) {
 					appName = item;
 					break;
 				}
 			}
-		}
-		if (appName == nil) {
-			[self appendLog:@"no .app inside Payload/"];
-			self.installing = NO;
-			return;
-		}
-		NSString *source = [[temporary stringByAppendingPathComponent:@"Payload"] stringByAppendingPathComponent:appName];
-		if (![fm fileExistsAtPath:source]) {
-			source = [temporary stringByAppendingPathComponent:appName];
-		}
-		NSString *destination = [@"/Applications" stringByAppendingPathComponent:appName];
-		[fm removeItemAtPath:destination error:NULL];
-		if (![fm copyItemAtPath:source toPath:destination error:&error]) {
-			[self appendLog:@"copy to /Applications failed: %@", error.localizedDescription];
-			self.installing = NO;
-			return;
-		}
-		NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
-			[destination stringByAppendingPathComponent:@"Info.plist"]];
-		NSString *executable = info[@"CFBundleExecutable"];
-		if (executable.length != 0) {
-			NSString *executablePath = [destination stringByAppendingPathComponent:executable];
-			if (chmod(executablePath.fileSystemRepresentation, 0755) != 0) {
-				[self appendLog:@"chmod failed: %s", strerror(errno)];
-			} else {
-				[self appendLog:@"chmod 0755 %@", executable];
+			if (appName == nil) {
+				for (NSString *item in [fm contentsOfDirectoryAtPath:temporary error:NULL]) {
+					if ([item.pathExtension.lowercaseString isEqualToString:@"app"]) {
+						appName = item;
+						break;
+					}
+				}
 			}
-		}
-		int sign = S8Run(@[@"/usr/bin/codesign", @"-f", @"-s", @"-", destination]);
-		[self appendLog:@"codesign ad-hoc: status %d", sign];
-		BOOL registered = S8RegisterBundle(destination);
-		[self appendLog:@"LSApplicationWorkspace registration: %@", registered ? @"ok" : @"unavailable"];
-		NSArray<NSString *> *uicachePaths = @[@"/usr/bin/uicache", @"/usr/local/bin/uicache", @"/usr/bin/uicache7"];
-		BOOL ran = NO;
-		for (NSString *candidate in uicachePaths) {
-			if (access(candidate.fileSystemRepresentation, X_OK) == 0) {
-				int status = S8Run(@[candidate, @"-a"]);
-				[self appendLog:@"%@ -a: status %d", candidate, status];
-				ran = YES;
-				break;
+			if (appName == nil) {
+				[self appendLog:@"no .app inside Payload/"];
+				return;
 			}
+			NSString *source = [[temporary stringByAppendingPathComponent:@"Payload"] stringByAppendingPathComponent:appName];
+			if (![fm fileExistsAtPath:source]) {
+				source = [temporary stringByAppendingPathComponent:appName];
+			}
+			NSString *mountDetail = nil;
+			BOOL remounted = S8RemountRootReadWrite(&mountDetail);
+			BOOL writable = [fm isWritableFileAtPath:@"/Applications"];
+			[self appendLog:@"remount / rw: %@ (%@), /Applications writable: %@",
+				remounted ? @"ok" : @"failed", mountDetail ?: @"?", writable ? @"yes" : @"no"];
+			NSString *destination = [@"/Applications" stringByAppendingPathComponent:appName];
+			[fm removeItemAtPath:destination error:NULL];
+			if (![fm copyItemAtPath:source toPath:destination error:&error]) {
+				[self appendLog:@"copy to /Applications failed: %@", error.localizedDescription ?: @"unknown error"];
+				return;
+			}
+			NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+				[destination stringByAppendingPathComponent:@"Info.plist"]];
+			NSString *executable = info[@"CFBundleExecutable"];
+			if (executable.length != 0) {
+				NSString *executablePath = [destination stringByAppendingPathComponent:executable];
+				if (chmod(executablePath.fileSystemRepresentation, 0755) != 0) {
+					[self appendLog:@"chmod failed: %s", strerror(errno)];
+				} else {
+					[self appendLog:@"chmod 0755 %@", executable];
+				}
+			}
+			int sign = S8Run(@[@"/usr/bin/codesign", @"-f", @"-s", @"-", destination]);
+			[self appendLog:@"codesign ad-hoc: status %d", sign];
+			BOOL registered = S8RegisterBundle(destination);
+			[self appendLog:@"LSApplicationWorkspace registration: %@", registered ? @"ok" : @"unavailable"];
+			NSArray<NSString *> *uicachePaths = @[@"/usr/bin/uicache", @"/usr/local/bin/uicache", @"/usr/bin/uicache7"];
+			BOOL ran = NO;
+			for (NSString *candidate in uicachePaths) {
+				if (access(candidate.fileSystemRepresentation, X_OK) == 0) {
+					int status = S8Run(@[candidate, @"-a"]);
+					[self appendLog:@"%@ -a: status %d", candidate, status];
+					ran = YES;
+					break;
+				}
+			}
+			if (!ran) {
+				[self appendLog:@"uicache not found; icon may appear after a respring"];
+			}
+			[fm removeItemAtPath:temporary error:NULL];
+			[self appendLog:@"installed %@", destination];
+		} @catch (NSException *exception) {
+			[self appendLog:@"install failed: %@", exception.reason ?: exception.name];
+		} @finally {
+			self.installing = NO;
 		}
-		if (!ran) {
-			[self appendLog:@"uicache not found; icon may appear after a respring"];
-		}
-		[fm removeItemAtPath:temporary error:NULL];
-		[self appendLog:@"installed %@", destination];
-		self.installing = NO;
 	});
 }
 
@@ -2007,6 +2171,17 @@ static BOOL S8RegisterBundle(NSString *path)
 	installer.title = @"IPA Installer";
 
 	tabs.viewControllers = @[system, render, touch, hardware, installer];
+
+	/*
+	 * The S8+ panel is rounded at the bottom corners.  With five tabs the
+	 * outer titles sit close enough to the curve that "System" was clipped
+	 * on the real device, so pull the first and last item inward by 6 pt
+	 * (icon and title together, to keep them centred on each other).
+	 */
+	system.tabBarItem.titlePositionAdjustment = UIOffsetMake(6.0f, 0.0f);
+	system.tabBarItem.imageInsets = UIEdgeInsetsMake(0.0f, 6.0f, 0.0f, -6.0f);
+	installer.tabBarItem.titlePositionAdjustment = UIOffsetMake(-6.0f, 0.0f);
+	installer.tabBarItem.imageInsets = UIEdgeInsetsMake(0.0f, -6.0f, 0.0f, 6.0f);
 
 	UITabBarAppearance *appearance = [[UITabBarAppearance alloc] init];
 	[appearance configureWithOpaqueBackground];
