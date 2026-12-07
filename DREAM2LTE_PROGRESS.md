@@ -269,3 +269,34 @@ cmdline as `fts2`) was written to `by-name/BOOT` (`sda7`) from TWRP and the
 `fts3` boots and touch is exact over the whole 1440x2960 panel: no vertical
 offset at the top or the bottom, home swipe and notification shade behave.
 The fix is the 1080x1920 grid mapping described above; X was already correct.
+
+### 2 GiB respring panic; 1984 MiB 4-core image (2026-12-07)
+
+`out/BOOT-dream2lte-fts3-c4b-2g.img` (SHA-256 `57766c7e...90db`, 2 GiB
+`dram-size=0x80000000`, `vm_compression_limit=1048576`, `sweetfb_hz=30`) boots
+Safari, the App Store and the App Library, but a respring after changing the
+text size dies in `write_pte_fast`:
+
+```
+ptep=0xffffff80a8532a08   (ptep & 0x1f == 0x08)
+osfmk/arm/pmap/pmap.c:621-623
+```
+
+`write_pte_fast()` writes four PTEs at once and needs a 32-byte aligned
+destination. The failing address only appears with the 2 GiB window; the exact
+allocator path is not proven.
+
+New default: `dram-base=0x880000000`, `dram-size=0x7C000000` (1984 MiB,
+32 MiB aligned). The new 4-core image is
+`out/BOOT-dream2lte-fts3-c4b-1984m.img` (16 789 520 B, SHA-256
+`e491f897...a91e`); the only payload bytes that differ from the 2 GiB image are
+byte 0x43 of `mem_size` and the ADT size byte plus its checksum. Not flashed
+yet (no adb device at build time).
+
+8-core bring-up is in `xnu/patches/0125-dreamlte-8core.patch` (commit
+`9ca06f9`): all eight CPUs are forced to logical cluster 0 so CLUTCH does not
+create a second `PSET_SMP` in `pset_node0`, and `SweetCPU` now runs the
+Mongoose cluster QCH/CLKSTOP/DD4/sequencer sequence plus the per-core DD write.
+The separate 8-core kernel is workflow run `47815980026`; it has not run on
+the phone. Full details, the ADT MPIDR map and the next stage are in
+`PROGRESS.md`.
