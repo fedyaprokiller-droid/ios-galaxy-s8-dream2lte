@@ -1,6 +1,6 @@
 # Galaxy S8+ (SM-G955F, dream2lte) - iOS 16.7.16 bring-up progress
 
-Last updated: 2026-12-07. Branch `main`, commit `c3512a7` (previous `edec4af`).
+Last updated: 2026-12-08. Branch `main`, commit `f2f7260` (previous `c725714`).
 
 Derivative of the Galaxy S8 port (`Floppikrob/ios-galaxy-s8`). The phone is an
 Exynos 8895 (4x Cortex-A53 + 4x Mongoose M2), 4 GiB LPDDR4, UFS 2.1, GIC-400,
@@ -43,6 +43,14 @@ untouched. Observations and plans are kept apart below.
 - 8-core bring-up is implemented (ADT layout + `0125`) and the 0127 kernel
   contains it; the 8-core image is built and waiting for the 4-core display to
   be recovered.
+- `0128-dreamlte-io-map-va-align.patch` fixes the remaining post-startup
+  `io_map()` path: `kmem_alloc()` returns a VA aligned to the VM map (4 KiB)
+  page, but `pmap_map()` installs 16 KiB PTE groups in the mixed >1 GiB
+  configuration. It allocates `alloc_size + PAGE_SIZE` into `alloc_start`,
+  rounds up with `round_page()` and maps at the rounded start. CI run
+  `47928617093` (commit `f2f7260`, `macos-15-intel`) built it; kernel SHA-256
+  `65868b0cde6bcd53bd56030fd9c76fbfeabc0ec3c5331788f6ae668d0f6b3fb0`. The
+  build tree's `osfmk/arm/io_map.c` contains the change. Not yet booted.
 
 ## DRAM window
 
@@ -167,6 +175,7 @@ so both new images are 16789520 B.
 
 | image | cores | DRAM | kernel | SHA-256 |
 | --- | --- | --- | --- | --- |
+| `BOOT-dream2lte-0128-c8-1792m.img` | 8 | 1792 MiB | CI `47928617093` + 0128 | `21f9cbabdb36af3fece2791972b8f5b3e2a2e7becb051615fa2ab0d569b8e653` |
 | `BOOT-dream2lte-0127-c4b-1792m.img` | 4 | 1792 MiB | CI `47900990551` + 0127 | `c5003d147159368c51daf23af6f65834099dc1704a49a9e76c749735e7e8d2a8` |
 | `BOOT-dream2lte-0127-c8-1792m.img` | 8 | 1792 MiB | CI `47900990551` + 0127 | `4379dabf6be8209721a8f06a01d5965e55baf6795a0313f900a6045ab58fe7ca` |
 | `BOOT-dream2lte-0126-c4b-1792m.img` | 4 | 1792 MiB | CI `47852577893` + 0126 | `cc53f798be5f4a49da7b64de19fb9f16821453309b4dabd00830cb42820efeba` |
@@ -204,6 +213,10 @@ Status:
   kernel change.
 - `BOOT-dream2lte-0127-c8-1792m.img` is built and not flashed yet; it goes on
   after the 4-core display is recovered.
+- `BOOT-dream2lte-0128-c8-1792m.img` (payload 16 496 336 B, SHA-256
+  `43793e2b09647892b6f8531090661334e2d4afe1ad892425d267e2bd06020128`) is
+  built from the `47928617093` kernel and the byte-identical 0127 c8 cmdline.
+  It adds the `io_map()` VA rounding; not yet flashed or booted.
 - `fts3-c4b-2g` booted the userland and later panicked on a respring;
   `fts3-c4b-1g` and `2g-x` are the known-good fallbacks.
 - `fts3-c4b-1984m` panicked on reboot (`write_pte_fast`,
@@ -319,32 +332,32 @@ so hardware confirmation is still missing.
 python tools/mkadt_dreamlte.py --device dream2lte --canvas 1440x2960 \
   --dram-mib 1792 out/dream2lte-1792m.adt
 
-# payload: the 0127 CI kernel is used for both 4- and 8-core images
-python tools/mkpayload.py out/ci-xnu-47900990551/kernel.development.a5xelte \
-  out/dream2lte-1792m.adt out/payload-0127-c4b-1792m.bin \
-  --cmdline "<boot args above, cpus=4>"
-python tools/mkpayload.py out/ci-xnu-47900990551/kernel.development.a5xelte \
-  out/dream2lte-1792m.adt out/payload-0127-c8-1792m.bin \
+# payload: the 0128 CI kernel is used for both 4- and 8-core images
+python tools/mkpayload.py out/ci-xnu-47928617093/kernel.development.a5xelte \
+  out/dream2lte-1792m.adt out/payload-0128-c8-1792m.bin \
   --cmdline "<boot args above, cpus=8>"
 
-# Samsung BOOT image
-python tools/dreamlte_mkboot.py BOOT-stock-dream2lte.img \
-  shim/dreamlte/out/Image out/payload-0127-c4b-1792m.bin \
-  out/BOOT-dream2lte-0127-c4b-1792m.img
+# Samsung BOOT image (stock header/DTBH from s8plus-facts/twrp/)
+python tools/dreamlte_mkboot.py \
+  "../s8plus-facts/twrp/BOOT-stock-dream2lte.img" \
+  shim/dreamlte/out/Image out/payload-0128-c8-1792m.bin \
+  out/BOOT-dream2lte-0128-c8-1792m.img
 ```
 
 Kernels come from the `xnu` workflow (id `442758723`, `macos_version=13.5`,
-`kernel_config=DEVELOPMENT`, `machine_config=A5XELTE`). On 2026-12-07 the
-`macos-15-intel` pool stopped starting jobs: every run, push or dispatch, ended
-`startup_failure` with zero jobs after 1-2 minutes, while `shim` (Linux) and
-`xnu` on `macos-15` (arm64) ran normally, and Actions permissions still read
-`enabled`. So dispatch with `-f runner=macos-15`; arm64 waits ~2.5 minutes for a
-runner and builds in ~10 minutes. The current build is run `47900990551` on
-commit `c3512a7`; its `xnu-kernel` artifact is `kernel.development.a5xelte`
-(SHA-256 `8624a0b9d6399ab5241bd7d94f6b9ad90bd8fc7a13feeafd79c6d3e19a24a8be`)
-plus the LSE scan. The 0126 kernel is in `out/ci-xnu-47852577893/`.
-The older 8-core-only build was run `47821647485` on commit `5cb1a21`
-(`kernel.development.a5xelte`, SHA-256
+`kernel_config=DEVELOPMENT`, `machine_config=A5XELTE`). Runner history:
+`macos-15-intel` had a brief `startup_failure` window on 2026-12-07 19:30 UTC,
+so the default moved to `macos-15` (arm64). On 2026-12-08 the arm64 pool left
+push run `47925831510` queued for over three hours; it was cancelled and
+re-dispatched on Intel. `macos-15-intel` started in ~10 s and built in ~14 min,
+so that pool is healthy again and is the current choice for short builds.
+Dispatch with `-f runner=macos-15-intel`. The current build is run `47928617093`
+on commit `f2f7260`; its `xnu-kernel` artifact is
+`kernel.development.a5xelte` (17 072 784 B, SHA-256
+`65868b0cde6bcd53bd56030fd9c76fbfeabc0ec3c5331788f6ae668d0f6b3fb0`) plus the
+LSE scan. Previous 0127/0126 kernels are in `out/ci-xnu-47900990551/` and
+`out/ci-xnu-47852577893/`. The older 8-core-only build was run `47821647485`
+on commit `5cb1a21` (`kernel.development.a5xelte`, SHA-256
 `5f4ef57a455162bd6f5cb96fcfbf44806a4ca2a5b6885520125a9bb275273e88`).
 
 The LSE scan reports one hit in `<K256>`; the same hit is present in the
@@ -363,86 +376,113 @@ adb shell "dd if=/tmp/BOOT.img of=/dev/block/by-name/BOOT bs=1M && sync"
 
 Source: `tools/s8bench/main.m` (Objective-C, no `.xcodeproj`),
 `Info.plist`, `entitlements.plist`; CI: `.github/workflows/build-s8bench.yml`.
-Workflow run `47858680961` on `macos-15-intel` succeeded (job
-`146766519361`). Artifacts were copied to `out/apps/`:
+v2 (bundle 2.0/2, commit `f2f7260`) was built by workflow run `47926545938` on
+`macos-15-intel` (success) and copied to `out/apps/`:
 
 | file | SHA-256 |
 | --- | --- |
-| `out/apps/S8Bench.ipa` | `b8c0bee35d69e6489f7dd7aef32c8c3fc60e561855ac4c3aa43d9dced64fb52b` |
-| `out/apps/S8Bench.app.zip` | `b2e4007a7ead3555146d1f219b41f54835ba32673e5de5e68c668ca09cf44f9a` |
-| `out/apps/S8Bench.app/S8Bench` (arm64 `MH_EXECUTE`) | `2a43adf9f84a18a2c56b3db82b340de951790c858820213563e130a0b5a3085f` |
+| `out/apps/S8Bench.ipa` | `2f1943fc7d30304c6ffa6b6f49e7c444bda4219f74aac618a491ce8a38c1b790` |
+| `out/apps/S8Bench.app.zip` | `923e7f3de0c7548d2559d4c67db958636f8be3406cb4845d31204c08ac54f202` |
+| `out/apps/S8Bench.app/S8Bench` (arm64 `MH_EXECUTE`, 244 608 B) | `7f055b01e9ac140665b59ed32c9f37a5e772f84a0dba1ac8015a4227260b9ab8` |
+
+The first v1 build was run `47858680961`: IPA SHA-256
+`b8c0bee35d69e6489f7dd7aef32c8c3fc60e561855ac4c3aa43d9dced64fb52b`.
 
 Tabs: System (per-core `host_processor_info`, RAM/compression, uptime, panel,
 Metal), UI & Render (CADisplayLink FPS, gradient/blur/20 shadow cards/texture),
 Touch & Metal (full-screen multitouch grid with coordinates and trails, MTKView
 triangle), Hardware & I/O (battery + IOPS, en0/network/Wi-Fi, volume and lock
-notifications, camera discovery/preview), IPA Installer (document picker or
-`/var/mobile/Documents/IPA`, built-in zip extractor, copy to `/Applications`,
-`chmod 0755`, ad-hoc `codesign`, `LSApplicationWorkspace` + `uicache`).
+notifications, camera discovery/preview), IPA Installer (on-device `.ipa` list,
+built-in zip extractor, remount `/` rw, copy to `/Applications`, `chmod 0755`,
+ad-hoc `codesign`, `LSApplicationWorkspace` + `uicache`).
+
+v2 changes: the whole Hardware tab is wrapped in `@try/@catch` (battery,
+IOPS, network, Wi-Fi, camera discovery, camera preview, `dealloc`); Import no
+longer uses `UIDocumentPickerViewController` (absent from this rootfs) and
+instead lists `.ipa` files under `/var/mobile/Documents/IPA`,
+`/var/mobile/Documents`, `/var/mobile/Downloads`, `/tmp` and the app tmp; the
+installer runs `mount -u -w /` from the first working mount binary before
+copying; the first and last tab-bar item titles/icons are shifted inward 6 pt
+so "System" is not clipped by the S8+ curve.
 
 TWRP 3.7.1 (kernel 4.4.302) has no `hfsplus` driver, so the app cannot be
 copied while the phone is in recovery. `tools/dreamlte/install-s8bench.ps1`
 edits the root image offline in the ASoftware helper VM (Linux `hfsplus`),
-then the image is flashed back to `USERDATA`. It also deletes
-`com.apple.Accessibility.plist` and `com.apple.UIKit.plist` from
+then the image is flashed back to `USERDATA`. With its default `-ResetPrefs` it
+also deletes `com.apple.Accessibility.plist` and `com.apple.UIKit.plist` from
 `/private/var/mobile/Library/Preferences` (the stuck Larger Text state) and
-renames the LaunchServices csstore so SpringBoard registers the icon.
+renames the LaunchServices csstore so SpringBoard registers the icon. The v2
+update used `-ResetPrefs:$false` to keep the prefs the clean base had already
+reset and avoid a second userland wipe.
 
 ```powershell
-# 1. copy the pristine root, then install S8Bench.app and reset the prefs
-tools\dreamlte\install-s8bench.ps1 -From E:\hakios\ios16-root.img -Image E:\hakios\ios16-s8bench.img
+# v2 update of an existing image (keeps the prefs; the clean base already reset them)
+tools\dreamlte\install-s8bench.ps1 -Image E:\hakios\ios16-s8bench.img `
+  -Ipa out\apps\S8Bench.ipa -ResetPrefs:$false
 
-# 2. per-chunk manifest of the edited image
-python tools\dreamlte\chunk-manifest.py E:\hakios\ios16-s8bench.img E:\hakios\s8b.json 32
+# per-chunk manifest of the edited image, then keep only chunks that changed
+python tools\dreamlte\chunk-manifest.py E:\hakios\ios16-s8bench.img E:\hakios\s8b-v2.json 32
 
-# 3. flash USERDATA only (TWRP; each 32 MiB chunk is SHA-256 verified)
-tools\dreamlte\flash-chunks.ps1 -Image E:\hakios\ios16-s8bench.img -Manifest E:\hakios\s8b.json
+# flash USERDATA only (TWRP; each 32 MiB chunk is SHA-256 verified)
+tools\dreamlte\flash-chunks.ps1 -Image E:\hakios\ios16-s8bench.img `
+  -Manifest E:\hakios\s8b-v2-changed.json -Progress E:\hakios\s8b-v2-progress.txt
 ```
 
-Step 1 needs 16 GiB free next to the target; it never writes `-From`. (~20 GiB
-is comfortable: the pristine base has 374 of 512 32-MiB chunks with data, so
-the write is 11.7 GiB plus the readback verification.) It also clears the
-stuck Display Zoom, because the clean root has no
+For a fresh image, omit `-Ipa`/`-ResetPrefs:$false` and use
+`-From E:\hakios\ios16-root.img`, then flash the full `s8b-v2.json`. The v2
+update changed only chunks `[0, 22, 215, 373]` (128 MiB) versus the flashed
+`s8b.json`, so the filtered manifest writes those four and nothing else.
+
+A full install needs 16 GiB free next to the target; it never writes `-From`.
+(~20 GiB is comfortable: the pristine base has 374 of 512 32-MiB chunks with
+data.) It also clears the stuck Display Zoom, because the clean root has no
 `com.apple.UIKit.plist`/`com.apple.Accessibility.plist`. The helper job was
 tested end to end on a 512 MiB synthetic HFS+ image: the app lands at
 `/Applications/S8Bench.app` (directory 0775 root:admin, binary 0755, files
 644), both pref files are gone, the csstore is renamed `*.stale`, and
 `fsck.hfsplus -n` is clean before and after. Reflashing `USERDATA` resets the
-current iOS state, so confirm before step 3.
+current iOS state, so confirm before flashing.
 
 ## Next stage
 
-1. Recover the display: reset the stuck Display Zoom by flashing a clean
-   USERDATA (pristine base + S8Bench) once there is space for the 16 GiB image.
-   Then boot `out/BOOT-dream2lte-0127-c4b-1792m.img` and confirm the 1440x2960
-   BGRA path presents. After that flash `out/BOOT-dream2lte-0127-c8-1792m.img`
-   and confirm all eight CPUs check in (`startAll`/`ml_processor_register`), no
-   ticket-lock panic, and the Mongoose cluster QCH/CLKSTOP/DD4/sequencer log
-   values.
-2. Test a respring (Larger Text), app launches and touch on the 4-core image;
-   then retry the 2 GiB window to see whether the respring panic is gone.
-3. Install S8Bench: confirm the USERDATA reflash is acceptable, run
-   `tools\dreamlte\install-s8bench.ps1` on a copy of `E:\hakios\ios16-root.img`
-   and flash it with `flash-chunks.ps1`. Check the icon, that it launches, and
-   that the Larger Text prefs are back at defaults.
-4. 720x1480 render target: rebuild the kernel for the smaller internal panel
+1. Boot TWRP 3.7.1, `dd` `out/BOOT-dream2lte-0128-c8-1792m.img` to
+   `by-name/BOOT` (`sda7`), and read it back to the SHA-256 above. This is the
+   first 0128 image on the phone and the first 8-core 1792 MiB boot.
+2. Flash the four changed USERDATA chunks (v2 S8Bench, pristine prefs):
+   `tools\dreamlte\flash-chunks.ps1 -Image E:\hakios\ios16-s8bench.img
+   -Manifest E:\hakios\s8b-v2-changed.json -Progress
+   E:\hakios\s8b-v2-progress.txt`. Confirm the write; it resets the iOS state.
+3. Boot and confirm: 1792 MiB managed RAM, all eight CPUs check in
+   (`startAll`/`ml_processor_register`) with no ticket-lock panic and no
+   `write_pte_fast`/`is not PAGE_SIZE aligned` panic, the 1440x2960 BGRA path
+   presents (no Display Zoom), and the Mongoose QCH/CLKSTOP/DD4/sequencer
+   values match the table above.
+4. In S8Bench v2: confirm the Hardware tab opens without crashing, camera/
+   battery/network rows degrade gracefully, Import lists `.ipa` files (drop one
+   in `/var/mobile/Documents/IPA` or `/tmp`), install remounts `/` rw, and the
+   "System" tab label is no longer clipped.
+5. Test a respring (Larger Text), app launches and touch, then retry the 2 GiB
+   window to see whether the respring panic is gone.
+6. 720x1480 render target: rebuild the kernel for the smaller internal panel
    geometry and keep the surface pixel-exact (`sweetfb_native=1` semantics,
    correct stride and scaling); touch must remain pixel-exact.
-5. Mali-G71 MP20 GPU: evaluate Panfrost plus EAGL from
+7. Mali-G71 MP20 GPU: evaluate Panfrost plus EAGL from
    `wardevsa/ios-a5xelte` branch `herolte`, or the mali-native path in
    `oosexgang/xnu-kernel-mtk-helio`.
-6. Record run IDs, readback SHA-256 values and panel photographs in
+8. Record run IDs, readback SHA-256 values and panel photographs in
    `DREAM2LTE_PROGRESS.md` after each hardware test.
 
 ## Not yet verified
 
+- `BOOT-dream2lte-0128-c8-1792m.img` is built and hashed but not flashed. The
+  `io_map()` rounding is compiled in (confirmed in the CI build tree), but no
+  boot has exercised it yet.
+- The 8-core 0127 image is built but not flashed. The Mongoose cluster power
+  and per-core DD sequence is still vendor-derived.
 - `BOOT-dream2lte-0127-c4b-1792m.img` is flashed and read back byte-identical.
   Its boot was observed: the console is muted (0127 works) but the panel is
   black because USERDATA is stuck in Display Zoom, so no BGRA layer is
   presented.
-- The 8-core 0127 image is built but not flashed. The Mongoose cluster power
-  and per-core DD sequence is still vendor-derived.
-- The 0126 alignment fix is in the flashed kernel; a respring under the 1792
-  MiB window has not been repeated since.
-- The S8Bench helper job is tested on a synthetic image, not yet on the real
-  16 GiB root (that step needs the destructive `USERDATA` reflash).
+- The S8Bench helper job is tested on a synthetic image and on the real 16 GiB
+  image offline (v2 app installed, fsck clean), but the v2 app has not run on
+  the phone and the four changed chunks are not flashed yet.

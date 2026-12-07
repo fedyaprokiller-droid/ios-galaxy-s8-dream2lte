@@ -488,3 +488,66 @@ destructive USERDATA write, so it waits for disk space and confirmation.
 
 Next: reset the display, confirm the 1440x2960 BGRA path, then flash the
 8-core 0127 image and move to 720x1480 + Mali-G71 MP20.
+
+### 0128 io_map VA alignment, S8Bench v2, 4-chunk USERDATA update (2026-12-08)
+
+`0127` fixed the console but the 1792 MiB image still died later in the same
+mixed 16K/4K configuration. The remaining caller is the post-startup
+`io_map()` branch: `kmem_alloc()` only aligns to the VM map page size, which
+stays at the 4 KiB hardware page, while `pmap_map()` installs 16 KiB PTE
+groups. The returned VA can therefore be 4 KiB but not 16 KiB aligned and
+`write_pte_fast()` panics exactly as before. `xnu/patches/0128-dreamlte-io-map-va-align.patch`
+(commit `c725714`) allocates `alloc_size + PAGE_SIZE` into a new `alloc_start`,
+rounds it up with `round_page()`, and maps `phys_addr` at that aligned start.
+It must be applied after 0126; `git apply --check --whitespace=error-all`
+passes on the 0126 post-image and the built tree reproduces the change.
+
+CI: the arm64 `macos-15` pool left push run `47925831510` queued for over
+three hours, so it was cancelled and re-dispatched on `macos-15-intel` with
+`-f runner=macos-15-intel`. Run `47928617093` (commit `f2f7260`, which contains
+0128) succeeded and started in ~10 s. Its `xnu-kernel` artifact is in
+`out/ci-xnu-47928617093/`:
+
+- `kernel.development.a5xelte` 17 072 784 B, SHA-256
+  `65868b0cde6bcd53bd56030fd9c76fbfeabc0ec3c5331788f6ae668d0f6b3fb0`
+- `xnu-buildtree` `osfmk/arm/io_map.c` contains `alloc_start`,
+  `alloc_size + PAGE_SIZE` and `start = round_page(alloc_start)`, confirming
+  the patch is compiled in (0128 adds no new string literal).
+
+The 8-core 1792 MiB image was built from that kernel, the same
+`out/dream2lte-1792m.adt`, `shim/dreamlte/out/Image` and the stock
+`s8plus-facts/twrp/BOOT-stock-dream2lte.img` (SHA-256 `80003ceb…1bd1250`). The
+cmdline is byte-identical to the proven 0127 c8 image (`cpus=8`,
+`dram-size=0x70000000`, `vm_compression_limit=1048576`, `sweetfb_hz=30`,
+`a5fb_noconsole=1` + `sweetfb_native=1`; 0127 honours both console keys):
+
+| image | cores | size | SHA-256 |
+| --- | --- | --- | --- |
+| `out/payload-0128-c8-1792m.bin` | 8 | 16 496 336 B | `43793e2b09647892b6f8531090661334e2d4afe1ad892425d267e2bd06020128` |
+| `out/BOOT-dream2lte-0128-c8-1792m.img` | 8 | 16 789 520 B | `21f9cbabdb36af3fece2791972b8f5b3e2a2e7becb051615fa2ab0d569b8e653` |
+
+S8Bench v2 (commit `f2f7260`) rebuilt as `build-s8bench` run `47926545938`
+(`macos-15-intel`, success). It wraps the whole Hardware tab in `@try/@catch`
+(battery/IOPS, network/Wi-Fi, camera discovery/preview, `dealloc`), replaces
+the unusable `UIDocumentPickerViewController` Import with an on-device file
+list (`/var/mobile/Documents/IPA`, `/var/mobile/Documents`,
+`/var/mobile/Downloads`, `/tmp`, app tmp), remounts `/` read-write with
+`mount -u -w /` before copying to `/Applications`, pulls the first/last tab
+title+icon inward 6 pt so "System" is not clipped, and bumps the bundle to
+2.0/2. `out/apps/S8Bench.ipa` is 71 709 B, SHA-256
+`2f1943fc7d30304c6ffa6b6f49e7c444bda4219f74aac618a491ce8a38c1b790`.
+
+`tools/dreamlte/install-s8bench.ps1 -Image E:\hakios\ios16-s8bench.img -Ipa
+out\apps\S8Bench.ipa -ResetPrefs:$false` replaced the app in the existing
+image (260K, 6 files; fsck clean before and after; prefs kept so Display Zoom
+stays reset by the clean base). A 32 MiB manifest of the new 16 GiB image is
+512 chunks, 374 with data; only 4 chunks changed versus the flashed
+`s8b.json`: `[0, 22, 215, 373]` (128 MiB, all with data) in
+`E:\hakios\s8b-v2-changed.json`.
+
+Next: boot TWRP, flash `BOOT-dream2lte-0128-c8-1792m.img` to `sda7`, flash the
+four changed USERDATA chunks (`flash-chunks.ps1 -Image
+E:\hakios\ios16-s8bench.img -Manifest E:\hakios\s8b-v2-changed.json -Progress
+E:\hakios\s8b-v2-progress.txt`), then confirm eight CPUs, 1792 MiB, no
+alignment panic, the S8Bench Hardware tab opening, Import listing IPAs and
+"System" unclipped. Both writes are destructive and wait for confirmation.
