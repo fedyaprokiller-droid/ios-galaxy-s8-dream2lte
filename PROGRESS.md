@@ -461,44 +461,57 @@ current iOS state, so confirm before flashing.
 
 ## Next stage
 
-1. Boot the already-flashed `out/BOOT-dream2lte-0129-c8-1792m.img` (`sda7`
-   readback `e22fd4d1...bc13f`) and confirm the early `pmap_enter` alignment
-   panic is gone. This is the first 0129 image on the phone and the first
-   8-core 1792 MiB boot.
-2. The four changed USERDATA chunks (v2 S8Bench, pristine prefs) are already
-   flashed and verified (`E:\hakios\s8b-v2-progress.txt`); no USERDATA write
-   is pending.
-3. Boot and confirm: 1792 MiB managed RAM, all eight CPUs check in
-   (`startAll`/`ml_processor_register`) with no ticket-lock panic and no
-   `write_pte_fast`/`is not PAGE_SIZE aligned` panic, the 1440x2960 BGRA path
-   presents (no Display Zoom), and the Mongoose QCH/CLKSTOP/DD4/sequencer
-   values match the table above.
-4. In S8Bench v2: confirm the Hardware tab opens without crashing, camera/
-   battery/network rows degrade gracefully, Import lists `.ipa` files (drop one
-   in `/var/mobile/Documents/IPA` or `/tmp`), install remounts `/` rw, and the
-   "System" tab label is no longer clipped.
-5. Test a respring (Larger Text), app launches and touch, then retry the 2 GiB
-   window to see whether the respring panic is gone.
-6. 720x1480 render target: rebuild the kernel for the smaller internal panel
-   geometry and keep the surface pixel-exact (`sweetfb_native=1` semantics,
-   correct stride and scaling); touch must remain pixel-exact.
-7. Mali-G71 MP20 GPU: evaluate Panfrost plus EAGL from
-   `wardevsa/ios-a5xelte` branch `herolte`, or the mali-native path in
-   `oosexgang/xnu-kernel-mtk-helio`.
-8. Record run IDs, readback SHA-256 values and panel photographs in
-   `DREAM2LTE_PROGRESS.md` after each hardware test.
+0129 is on the phone (`sda7` readback `e22fd4d1...bc13f`) and was observed
+booting to SpringBoard with animations and touch at about 5 FPS; the early
+`pmap_enter` alignment panic is gone. The active stage is now the app
+toolchain, with the kernel and its DRAM layout unchanged: 8 CPUs, 1792 MiB
+(`dram-base=0x880000000`, `dram-size=0x70000000`), `sweetfb_hz=30`,
+`vm_compression_limit=1048576`, `sweetfb_noconsole=1`.
+
+1. Boot the phone into TWRP (USB, `adb devices` must list it) and let it
+   unmount `USERDATA`. Sync the stale local image with the phone's current
+   state: `python tools\dreamlte\sync-chunks.py --image
+   E:\hakios\ios16-s8bench.img --report E:\hakios\s8apps-sync.json`.
+   Only chunks whose SHA-256 differs are pulled (expect the free-space tail,
+   chunks 374-510, to have picked up iOS writes; 32 MiB each).
+2. Record the base: `python tools\dreamlte\chunk-manifest.py
+   E:\hakios\ios16-s8bench.img E:\hakios\s8apps-base.json 32`.
+3. Install offline in the helper VM: `tools\dreamlte\install-apps.ps1 -Image
+   E:\hakios\ios16-s8bench.img -S8GamesIpa out\apps\S8Games.ipa`. The job
+   extracts the 88 217 600-byte Procursus overlay (SHA-256
+   `9EFB1D587FEF2604FC2B28D504CD232099378A922CA5FE0603BF6C6D0CB168CE`),
+   puts NewTerm, Filza and S8Games in `/Applications`, adds the Filza helper
+   and launchd job, installs neofetch+gawk+libmpfr, links `/var/jb/*` and
+   writes `/var/Liy/xina`, then fsck's the volume clean.
+4. New manifest, then a diff-only flash list: `chunk-manifest.py` again into
+   `E:\hakios\s8apps-new.json` and `diff-manifests.py
+   E:\hakios\s8apps-base.json E:\hakios\s8apps-new.json
+   E:\hakios\s8apps-changed.json`.
+5. Ask for explicit confirmation, then flash those chunks with
+   `tools\dreamlte\flash-chunks.ps1 -Image E:\hakios\ios16-s8bench.img
+   -Manifest E:\hakios\s8apps-changed.json -Progress
+   E:\hakios\s8apps-progress.txt`, read them back, and boot.
+6. On the phone: NewTerm opens a zsh via `/var/jb/bin/zsh` (the
+   `/var/Liy/xina` marker skips `login(1)`), `neofetch` runs from
+   `/usr/local/bin`, Filza launches, and S8Games shows 2048/Tetris/Flappy/
+   Snake.
+7. Later: S8Bench v2 regression (Hardware tab, IPA import, respring), the
+   720x1480 render target, Mali-G71 MP20, and photographs/run IDs in
+   `DREAM2LTE_PROGRESS.md`.
 
 ## Not yet verified
 
-- `BOOT-dream2lte-0128-c8-1792m.img` was flashed and panicked at early boot;
-  its `io_map()` rounding used 4 KiB `round_page()`. `BOOT-dream2lte-0129...`
-  is flashed and read back byte-identical, but has not booted yet.
+- `BOOT-dream2lte-0128-c8-1792m.img` panicked at early boot because its
+  `io_map()` rounding used 4 KiB `round_page()`. 0129 replaces those with
+  `round_page_size()`/`trunc_page_size()` (PAGE_SIZE-based) and boots.
 - The 8-core 0127 image is built but not flashed. The Mongoose cluster power
   and per-core DD sequence is still vendor-derived.
-- `BOOT-dream2lte-0127-c4b-1792m.img` is flashed and read back byte-identical.
-  Its boot was observed: the console is muted (0127 works) but the panel is
-  black because USERDATA is stuck in Display Zoom, so no BGRA layer is
-  presented.
-- The S8Bench helper job is tested on a synthetic image and on the real 16 GiB
-  image offline (v2 app installed, fsck clean), but the v2 app has not run on
-  the phone and the four changed chunks are not flashed yet.
+- The S8Games IPA is built and ad-hoc signed: `out\apps\S8Games.ipa`, 37 678
+  bytes, SHA-256 `86F84815675C889F7CDDD0FE87C86D3C90918B3F3F48E72D01BE3537D6B7E67A`,
+  arm64, `minos 16.0`, only system frameworks. It has not run on the phone.
+- The overlay tar and its zero-collision check against the pristine root are
+  done (`tools/dreamlte/pack-overlay.py`); extraction, app launch, Filza's
+  helper daemon and NewTerm's zsh are untested on the device.
+- Chunk sync, offline install, diff and flash all require TWRP and a user
+  confirmation for the USERDATA write; nothing has been written yet in this
+  stage.
