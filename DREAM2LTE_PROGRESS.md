@@ -577,3 +577,24 @@ changed USERDATA chunks (`flash-chunks.ps1 -Image E:\hakios\ios16-s8bench.img
 E:\hakios\s8b-v2-progress.txt`) are already written and verified. Confirm eight
 CPUs, 1792 MiB, no alignment panic, the S8Bench Hardware tab opening, Import
 listing IPAs and "System" unclipped.
+
+## Apps stage (2026-12-08)
+
+0129 was observed booting to SpringBoard with animations and touch at about
+5 FPS (8 CPUs, 1792 MiB, no alignment panic). USERDATA was then synced to
+`E:\hakios\ios16-s8bench.img` from TWRP: 440 of 512 chunks already matched, 72
+were pulled (2304 MiB), 435 non-zero chunks in the base manifest.
+
+The offline helper install added the pruned Procursus toolset (88 217 600 B,
+SHA-256 `9EFB1D587FEF2604FC2B28D504CD232099378A922CA5FE0603BF6C6D0CB168CE`),
+NewTerm 3.0b1, Filza 4.0.1 (app, `/usr/libexec/filza`, launchd job), S8Games
+(IPA SHA-256 `86F84815675C889F7CDDD0FE87C86D3C90918B3F3F48E72D01BE3537D6B7E67A`)
+and neofetch+gawk+libmpfr; `/var/jb/{usr,bin,sbin,etc,Applications,Library}` and
+`/var/Liy/xina` were written and a read-only HFS+ mount plus `fsck.hfsplus -n`
+were clean.
+
+24 chunks `[0, 22, 49, 122, 141, 146, 200, 214, 215, 227, 240, 255, 257, 272,
+372, 373, 374, 375, 376, 379, 380, 381, 382, 511]` (768 MiB) changed versus the
+synced base, were flashed to `sda28` and SHA-256 verified
+(`E:\hakios\s8apps-progress.txt`). Next: observe the boot and launch NewTerm
+(zsh via `/var/jb/bin/zsh`), neofetch, Filza and S8Games.
