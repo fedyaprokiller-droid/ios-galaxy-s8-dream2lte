@@ -1,0 +1,29 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index d878c02..2b0bbad 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -656,8 +656,24 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE)
+ 			int keep_on = 0;
+ 			if (off && PE_parse_boot_argn("a5fb_keep_on", &keep_on, sizeof(keep_on)) && keep_on) {
++#if defined(DREAMLTE)
++				/*
++				 * a5fb_keep_on exists because com.apple.datamigrator asks
++				 * backboardd to blank the panel before the first frame is
++				 * presented, which left the S8 panel black during boot.
++				 * Once a frame has been presented (sweet_fb_swap_count is
++				 * nonzero), the power button and auto-lock must be able to
++				 * turn the panel off again.
++				 */
++				if (sweet_fb_swap_count == 0) {
++					IOLog("SWEET FB: early display-off ignored (a5fb_keep_on)\n");
++					break;
++				}
++				IOLog("SWEET FB: late display-off honoured (a5fb_keep_on)\n");
++#else
+ 				IOLog("A5XELTE FB: display-off request ignored (a5fb_keep_on)\n");
+ 				break;
++#endif
+ 			}
+ #endif
+ 			IOLockLock(fFB->fLock);
