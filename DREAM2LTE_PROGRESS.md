@@ -969,3 +969,57 @@ three blocks, runs the sequence above, reads `GPU_ID`, logs it, then runs the
 reverse power-off sequence so an unmodified boot is unaffected. The gate is
 required: reading a powered-off/ungated peripheral can hang the APB/AXI bus
 on Exynos. The earlier kmem-audit idea moves to 0136.
+
+
+### 0135: ExynosMaliGPU probe (written 2026-12-08)
+
+`xnu/patches/0135-dreamlte-mali-gpu-probe.patch` (`git apply --check` clean
+against the 0134 state) adds:
+
+- `iokit/Kernel/arm/SweetMaliGPU.cpp`: `ExynosMaliGPU : IOService`,
+  `IONameMatch = ('samsung,dreamlte-mali', 'samsung,exynos8895-mali')`,
+  provider `IOPlatformDevice`. `start()` returns false unless the kernel
+  booted with `dreamgpu=1`, so a normal boot never touches the GPU blocks.
+  With the gate it maps CMU_G3D `0x13800000`/`0x8000`, PMU
+  `0x16480000`/`0x10000` and Mali `0x13900000`/`0x5000`, records the initial
+  pmu pd-g3d state and the 11 G3D gate registers, then:
+
+  1. `CMU+0x148 <- 0x30000003` (PLL_CON2_G3D);
+  2. `CMU+0x140` bit 4 (PLL_CON0_G3D);
+  3. `CMU+0x100` bit 4 (mux EMBEDDED_G3D_USER);
+  4. force gate open for AGPU `0x201c`, AXI2APB `0x2020`, BUSIF_HPMG3D
+     `0x2024`, LHM_AXI_P `0x2028`, LHS_AXI_G3DSFR `0x202c`, PMU_G3D
+     `0x2030`, RSTNSYNC `0x2034`, SYSREG_G3D `0x2038`, XIU_P `0x203c`,
+     G3D_CMU `0x2004`, HPM targetclk `0x2008`
+     (bit 20 MANUAL=1, bit 21 CG_VAL=0 per `cmucal-sfr.c`);
+  5. `PMU+0x40e0` bits[3:0] = `0xf`, poll `PMU+0x40e4` for `0xf` (50 us x
+     200 = 10 ms budget);
+  6. `IODelay(1000)`, then `GPU_ID` at `0x13900000+0` plus L2/tiler/mem/
+     mmu/as/js feature registers; `GPU_ID` and `gpu-alive` are published as
+     service properties for `ioreg`.
+- Then it restores the initial state: pmu config/status back to the
+  recorded value (only if the probe itself powered the domain), mux/PLL off,
+  and the 11 gate registers written back verbatim.
+- `iokit/conf/files.arm64`: `SweetMaliGPU.cpp optional iokitcpp`.
+- `iokit/KernelConfigTables.cpp`: the personality above inside the
+  A5XELTE/DREAMLTE block.
+
+`tools/mkadt_dreamlte.py` gains `/arm-io/gpu` (`device_type = gpu`,
+`compatible = samsung,dream2lte-mali | samsung,dreamlte-mali |
+samsung,exynos8895-mali`, `reg = <0x13900000 0x5000>`); generated ADT is
+12 616 bytes for dream2lte/1792 MiB/1125x2436. SweetPlatformExpert already
+creates nubs for every `/arm-io` child except `gic`, so no platform-expert
+change is needed.
+
+Expected ring lines with `dreamgpu=1`:
+`SWEET GPU: pd-g3d before: cfg ... status 0x0`,
+`SWEET GPU: pd-g3d power-on ack 0xf after N us`,
+`SWEET GPU: GPU_ID 0x........ (expect 0x0710xxxx for Mali-G71)`,
+`SWEET GPU: L2 ... tiler ... mem ... mmu ... as ... js ...`,
+`SWEET GPU: pd-g3d restored off, status 0x0`.
+
+Then 0136 (not written yet): `ExynosMaliGPUUserClient` + `IOExternalMethod`
+selectors for (a) mapping a page-aligned command buffer, (b) a serialised
+"write a register / read a register" pair for bench tests, (c) later, job
+submission descriptors. Keep it behind the same `dreamgpu=1` gate and only
+expose MMIO through a validated offset range.

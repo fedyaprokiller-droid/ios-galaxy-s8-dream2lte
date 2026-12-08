@@ -642,3 +642,8 @@ Remaining checks and work:
   SPI 59/60/61 (GPU/JOB/MMU), CMU_G3D `0x13800000`, PMU pd-g3d
   `0x164840e0/0x164840e4`; pmucal `g3d_on` is AP-drivable. Planned 0135:
   `ExynosMaliGPU` IOKit probe behind `dreamgpu=1` + `/arm-io/gpu` ADT node.
+
+0135 (Mali probe) written: `SweetMaliGPU.cpp` (`ExynosMaliGPU : IOService`,
+gate `dreamgpu=1`), pmucal g3d_on + G3D gate opens, GPU_ID read at
+0x13900000, state restore; `/arm-io/gpu` ADT node in `mkadt_dreamlte.py`.
+Next: 0136 user client for command buffers.

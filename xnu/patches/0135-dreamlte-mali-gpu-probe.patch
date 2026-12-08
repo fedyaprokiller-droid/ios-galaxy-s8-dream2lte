@@ -1,0 +1,214 @@
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -79,6 +79,13 @@
+     "     'IONameMatch'     = 'sweet,display';"
+ #endif
+     "   },"
++#if defined(ARM64_BOARD_CONFIG_A5XELTE) && defined(DREAMLTE)
++    "   {"
++    "     'IOClass'         = ExynosMaliGPU;"
++    "     'IOProviderClass' = IOPlatformDevice;"
++    "     'IONameMatch'     = ('samsung,dreamlte-mali', 'samsung,exynos8895-mali');"
++    "   },"
++#endif
+     "   {"
+     "     'IOClass'         = SweetHIDButtons;"
+     "     'IOProviderClass' = IOResources;"
+diff --git a/iokit/conf/files.arm64 b/iokit/conf/files.arm64
+--- a/iokit/conf/files.arm64
++++ b/iokit/conf/files.arm64
+@@ -15,6 +15,7 @@
+ iokit/Kernel/arm/SweetWatchdog.cpp                               optional iokitcpp
+ iokit/Kernel/arm/SweetSurface.cpp                                optional iokitcpp
+ iokit/Kernel/arm/SweetFramebuffer.cpp                            optional iokitcpp
++iokit/Kernel/arm/SweetMaliGPU.cpp                                optional iokitcpp
+ iokit/Kernel/arm/SweetBattery.cpp                                optional iokitcpp
+ iokit/Kernel/arm/hid/SweetHID.cpp                                optional iokitcpp
+ iokit/Kernel/arm/hid/IOHIDEvent.cpp                              optional iokitcpp
+diff --git a/iokit/Kernel/arm/SweetMaliGPU.cpp b/iokit/Kernel/arm/SweetMaliGPU.cpp
+new file mode 100644
+--- /dev/null
++++ b/iokit/Kernel/arm/SweetMaliGPU.cpp
+@@ -0,0 +1,181 @@
++/*
++ * ExynosMaliGPU, patch 0135: minimal Mali-G71 MP20 liveness probe.
++ *
++ * On the S8 (Exynos 8895) the GPU sits at 0x13900000, its clock/PLL
++ * controller CMU_G3D at 0x13800000, and the pd-g3d power switch in the
++ * PMU at 0x164840e0 (config) / 0x164840e4 (status).  The addresses and
++ * the power-on sequence come from Samsung's vendor DT
++ * (arch/arm64/boot/dts/exynos/exynos8895.dtsi, "mali@13900000") and
++ * drivers/soc/samsung/cal-if/exynos8895/pmucal_local_exynos8895.h
++ * (pmucal_seq g3d_on[]), cross-checked against cmucal-sfr.c.
++ *
++ * The probe is gated behind dreamgpu=1.  Reading a powered-off or
++ * unclocked peripheral can stall the Exynos APB/AXI bus, so a normal
++ * boot must never touch these blocks; without the boot arg start()
++ * returns false and the nub stays unused.
++ *
++ * What it does with dreamgpu=1: force the G3D clock gates open, run the
++ * documented pmucal g3d_on sequence, wait for the power switch ack,
++ * read GPU_ID and the feature registers, publish GPU_ID as a service
++ * property, then restore the initial power state (including the gate
++ * registers) so the rest of the boot is unaffected.
++ */
++#include <pexpert/arm64/board_config.h>
++
++#if defined(SWEET)
++
++#include <IOKit/IOService.h>
++#include <IOKit/IOLib.h>
++#include <pexpert/pexpert.h>
++
++#if defined(DREAMLTE)
++
++extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++
++#define MALI_PHYS               0x13900000
++#define MALI_SIZE               0x5000
++#define G3D_CMU_PHYS            0x13800000
++#define G3D_CMU_SIZE            0x8000
++#define PMU_PHYS                0x16480000
++#define PMU_SIZE                0x10000
++
++#define PMU_G3D_CONFIG          0x40e0
++#define PMU_G3D_STATUS          0x40e4
++
++/* CMU_G3D registers used by pmucal_seq g3d_on[]. */
++#define G3D_PLL_CON2            0x0148
++#define G3D_PLL_CON0            0x0140
++#define G3D_MUX_USER            0x0100
++
++/* Gate bit convention from cmucal-sfr.c SFR_ACCESS entries. */
++#define GATE_MANUAL             (1u << 20)
++#define GATE_CG_VAL             (1u << 21)
++
++/*
++ * G3D clock gates (cmucal-sfr.c, SFR_BLOCK(G3D, 0x13800000, 0x8000)):
++ * AGPU, AXI2APB, BUSIF_HPMG3D, LHM_AXI_P, LHS_AXI_G3DSFR, PMU_G3D,
++ * RSTNSYNC, SYSREG_G3D, XIU_P, G3D_CMU, HPM targetclk.
++ */
++static const uint16_t g3d_gate_offs[] = {
++	0x201c, 0x2020, 0x2024, 0x2028, 0x202c, 0x2030, 0x2034, 0x2038,
++	0x203c, 0x2004, 0x2008,
++};
++#define G3D_GATE_COUNT  (sizeof(g3d_gate_offs) / sizeof(g3d_gate_offs[0]))
++
++#define REG_RD(base, off)       (*(volatile uint32_t *)((base) + (off)))
++#define REG_WR(base, off, val)  do { \
++	*(volatile uint32_t *)((base) + (off)) = (val); \
++	__asm__ volatile("dsb sy" ::: "memory"); \
++} while (0)
++
++class ExynosMaliGPU : public IOService {
++	OSDeclareDefaultStructors(ExynosMaliGPU);
++
++public:
++	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(ExynosMaliGPU, IOService);
++
++bool
++ExynosMaliGPU::start(IOService *provider)
++{
++	if (!IOService::start(provider)) {
++		return false;
++	}
++
++	int enable = 0;
++	if (!PE_parse_boot_argn("dreamgpu", &enable, sizeof(enable)) || enable != 1) {
++		IOLog("SWEET GPU: Mali probe idle (boot with dreamgpu=1 to probe)\n");
++		return false;
++	}
++
++	vm_offset_t cmu = ml_io_map(G3D_CMU_PHYS, G3D_CMU_SIZE);
++	vm_offset_t pmu = ml_io_map(PMU_PHYS, PMU_SIZE);
++	vm_offset_t gpu = ml_io_map(MALI_PHYS, MALI_SIZE);
++	IOLog("SWEET GPU: CMU_G3D/PMU/GPU mapped at 0x%llx/0x%llx/0x%llx\n",
++	    (unsigned long long)cmu, (unsigned long long)pmu, (unsigned long long)gpu);
++
++	uint32_t status = REG_RD(pmu, PMU_G3D_STATUS) & 0xf;
++	uint32_t cfg = REG_RD(pmu, PMU_G3D_CONFIG);
++	uint32_t gates[G3D_GATE_COUNT];
++	IOLog("SWEET GPU: pd-g3d before: cfg 0x%08x status 0x%x\n", cfg, status);
++
++	for (unsigned i = 0; i < (unsigned)G3D_GATE_COUNT; i++) {
++		gates[i] = REG_RD(cmu, g3d_gate_offs[i]);
++	}
++
++	bool wePowered = status != 0xf;
++	if (wePowered) {
++		/* pmucal_seq g3d_on: PLL_G3D, then the embedded mux. */
++		REG_WR(cmu, G3D_PLL_CON2, 0x30000003);
++		REG_WR(cmu, G3D_PLL_CON0, REG_RD(cmu, G3D_PLL_CON0) | (1u << 4));
++		REG_WR(cmu, G3D_MUX_USER, REG_RD(cmu, G3D_MUX_USER) | (1u << 4));
++		IODelay(10);
++
++		/* Force the G3D gates open (manual gating, clock on). */
++		for (unsigned i = 0; i < (unsigned)G3D_GATE_COUNT; i++) {
++			uint32_t v = REG_RD(cmu, g3d_gate_offs[i]);
++			REG_WR(cmu, g3d_gate_offs[i], (v | GATE_MANUAL) & ~GATE_CG_VAL);
++		}
++
++		REG_WR(pmu, PMU_G3D_CONFIG, (cfg & ~0xfu) | 0xf);
++		int waited = 0;
++		for (; waited < 200; waited++) {
++			status = REG_RD(pmu, PMU_G3D_STATUS) & 0xf;
++			if (status == 0xf) {
++				break;
++			}
++			IODelay(50);
++		}
++		IOLog("SWEET GPU: pd-g3d power-on ack 0x%x after %d us\n",
++		    status, waited * 50);
++	}
++	/* Let the GPU core come out of reset before the first register read. */
++	IODelay(1000);
++
++	uint32_t gpu_id = REG_RD(gpu, 0x00);
++	uint32_t l2 = REG_RD(gpu, 0x04);
++	uint32_t tiler = REG_RD(gpu, 0x08);
++	uint32_t mem = REG_RD(gpu, 0x0c);
++	uint32_t mmu = REG_RD(gpu, 0x10);
++	uint32_t as = REG_RD(gpu, 0x14);
++	uint32_t js = REG_RD(gpu, 0x1c);
++	IOLog("SWEET GPU: GPU_ID 0x%08x (expect 0x0710xxxx for Mali-G71)\n", gpu_id);
++	IOLog("SWEET GPU: L2 0x%08x tiler 0x%08x mem 0x%08x mmu 0x%08x as 0x%08x js 0x%08x\n",
++	    l2, tiler, mem, mmu, as, js);
++
++	if (gpu_id != 0 && gpu_id != 0xffffffff) {
++		setProperty("gpu-id", (unsigned long long)gpu_id, 32);
++		setProperty("gpu-alive", true);
++	}
++
++	if (wePowered) {
++		/* Reverse order: power the domain off, then PLL/mux, then gates. */
++		REG_WR(pmu, PMU_G3D_CONFIG, cfg & ~0xfu);
++		for (int i = 0; i < 200; i++) {
++			if ((REG_RD(pmu, PMU_G3D_STATUS) & 0xf) == 0) {
++				break;
++			}
++			IODelay(50);
++		}
++		REG_WR(cmu, G3D_MUX_USER, REG_RD(cmu, G3D_MUX_USER) & ~(1u << 4));
++		REG_WR(cmu, G3D_PLL_CON0, REG_RD(cmu, G3D_PLL_CON0) & ~(1u << 4));
++		REG_WR(cmu, G3D_PLL_CON2, 0);
++		for (unsigned i = 0; i < (unsigned)G3D_GATE_COUNT; i++) {
++			REG_WR(cmu, g3d_gate_offs[i], gates[i]);
++		}
++		IOLog("SWEET GPU: pd-g3d restored off, status 0x%x\n",
++		    REG_RD(pmu, PMU_G3D_STATUS) & 0xf);
++	} else {
++		IOLog("SWEET GPU: pd-g3d was already on, left running\n");
++	}
++
++	registerService();
++	IOLog("SWEET GPU: probe complete\n");
++	return true;
++}
++
++#endif  /* DREAMLTE */
++
++#endif  /* SWEET */

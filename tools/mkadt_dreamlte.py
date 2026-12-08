@@ -135,6 +135,16 @@ def build(canvas=(FB_W, FB_H), device='dreamlte', dram_size=DRAM_SIZE):
         ('canvas-width', mkadt.u32(canvas[0])),
         ('canvas-height', mkadt.u32(canvas[1])),
     ]))
+    arm_io.children.append(mkadt.node('gpu', [
+        ('device_type', mkadt.cstr('gpu')),
+        # ExynosMaliGPU (SweetMaliGPU.cpp, patch 0135) matches these names and
+        # stays inert unless the kernel is booted with dreamgpu=1.
+        ('compatible', b''.join(mkadt.cstr(n) for n in
+         (['samsung,dream2lte-mali'] if device == 'dream2lte' else []) +
+         ['samsung,dreamlte-mali', 'samsung,exynos8895-mali'])),
+        # Mali-G71 MP20 register window (vendor DT: mali@13900000).
+        ('reg', mkadt.u64(0x13900000, 0x5000)),
+    ]))
     root.children = [n for n in root.children if n.prop('name') not in
                      (mkadt.cstr('sweet-fbcon'), mkadt.cstr('sweet-ufs'))]
     # pe_serial.c looks the console up by this name on the A5XELTE config.
