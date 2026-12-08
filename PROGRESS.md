@@ -608,7 +608,7 @@ Remaining checks and work:
   BOOT `out/BOOT-dream2lte-0132-c8-1792m.img` (`59F73C69…713503B`) repacked
   with the byte-identical 504 B cmdline and flashed to `sda7` with a verified
   readback. Next: ten power cycles, then pull the ring (`s8ui132`) and read the
-  `A5` lines. 0133 (edge-motion drop) is ready but not built.
+  `A5` lines.
 - First 0132 device result: flash OK, but the first two boots still panicked
   (user-reported addresses `0xfffffff37c63cb`, `0xfffffff69ab8a9`, both inside
   the zones map and `kmem_ptr_range` on a good boot, with non-page low bits);
@@ -620,3 +620,10 @@ Remaining checks and work:
   aligned, `misaligned entries=0`. 0132 is validated; the random panic is an
   interior unaligned VA (or a different panic), so the panic photo/text is the
   next required artifact to name the caller.
+- 0133 built by `xnu` run `48123602915` (`macos-15-intel`, head `3aab70d`);
+  kernel `8b807356…54aecf8` has `S8 TOUCH: drop edge motion`, keeps the 0132
+  diagnostics, LSE unchanged. BOOT `out/BOOT-dream2lte-0133-c8-1792m.img`
+  (`8892052F…0D6A6A8`) repacked with the same 504 B cmdline and flashed to
+  `sda7`, readback verified. Next on device: boot it (battery reconnect first),
+  tap «123», then grep the ring for the drop-edge line; 0133 is touch-only, so
+  a panic there is still the unrelated probabilistic one.

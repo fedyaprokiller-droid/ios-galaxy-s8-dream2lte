@@ -857,3 +857,27 @@ zone` lines cover the zone submaps but a later-rank audit is still needed for
 the kmem submaps. The blocking artifact for the next step is the panic text
 (`pmap` pointer, `v`, `mem_sz`, `@pmap.c:…`, and the backtrace), i.e. the
 photo the user is preparing.
+
+**0133 built and flashed (2026-12-08).** `xnu` run `48123602915`
+(`macos-15-intel`, head `3aab70d`) succeeded. The kernel keeps the 0132
+diagnostics and adds the edge-motion drop
+(`S8 TOUCH: drop edge motion` present in the binary); `.lse.txt` is unchanged
+(`1 <K256>`) and the hash matches `SHA256SUMS`. BOOT was repacked with
+`-AdtShift 0` and the same byte-identical 504-byte cmdline
+(`out/cmdline-0133.txt`), then written to `sda7` from TWRP with a
+byte-for-byte readback match.
+
+| file | size | SHA-256 |
+| --- | --- | --- |
+| `out/ci-xnu-48123602915/kernel.development.a5xelte` | 17 072 392 B | `8b807356ba93b74c1f73b0b37bcdc22d3946df08933e677afe6160eed54aecf8` |
+| `out/BOOT-dream2lte-0133-c8-1792m.bin` | 16 495 952 B | `027d4a80bb77a91d08d9020bea31d5c8c965c170fab76392fa4dc1c82459cf28` |
+| `out/BOOT-dream2lte-0133-c8-1792m.img` | 16 789 520 B | `8892052f7b0a47a3c5052e4f7edc064a58cb2de0c99d518ae1c6355ae0d6a6a8` |
+
+Next on device: boot 0133 (battery reconnect for the best odds), then tap
+«123» on the keyboard and check the ring for `S8 TOUCH: drop edge motion`
+plus lines 4184-style `touch 0 up ... edge`. 0133 is touch-only, so a panic
+during this test is still the unrelated probabilistic one. Also run the
+cold-vs-warm matrix: full power-off + wait versus Power+VolDown, and record
+which one panics; the panic photo/text remains the required artifact for the
+next kernel step (0134: later-rank kmem audit plus `__builtin_return_address`
+at the unaligned-VA check).
