@@ -813,3 +813,23 @@ ring (`tools/dreamlte/pull-sweetlog.ps1 -Name s8ui132`) and read the `A5`
 lines. `xnu/patches/0133-dreamlte-touch-edge-motion-filter.patch` (edge-motion
 drop, `git apply --check`-clean) is the touch fix for the «123» key; it is not
 built or flashed yet.
+
+**First on-device 0132 result (2026-12-08).** The flash/readback was fine, but
+the first two boots after it still panicked; only reconnecting the battery
+flex produced a working boot — the same pattern as before 0132. The user
+reported two panic addresses, `0xfffffff37c63cb` and `0xfffffff69ab8a9`.
+Both fall inside allocator VA on the known-good 0131 boot: the first is in the
+zone map (`zones 0xfffffff08a74c000–0xfffffff68a74c000`, specifically GEN1
+`0xfffffff2a49c4000–0xfffffff38ae1c000`), the second just inside
+`kmem_ptr_range` (`0xfffffff69a8d4000–0xfffffff6f2374000`). Both have non-page
+low bits (`0x3cb`, `0x8a9`), so if they are the panic `v` the caller is passing
+a byte-offset VA, not merely a misaligned range start; 0132's range alignment
+would not fix that. If they are `pc`/`lr`/`far`, they are wild-jump/fault
+addresses in the heap.
+
+The failure correlates with a **warm reset** (button reboot) rather than a
+cold power-on: a battery reconnect fully drops PMIC/DDR state, a button reboot
+does not. The next step is therefore to separate the two cases: cold boot
+(full power-off, wait, power-on) versus warm reboot, capture the full panic
+line (`panic(...)`, `pmap`, `v`, `mem_sz`, caller/bt), and pull the ring of the
+successful battery-reconnect boot to read the `A5 zone`/`A5 kmem` audit.

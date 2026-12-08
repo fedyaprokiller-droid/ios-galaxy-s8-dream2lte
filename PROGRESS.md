@@ -609,3 +609,9 @@ Remaining checks and work:
   with the byte-identical 504 B cmdline and flashed to `sda7` with a verified
   readback. Next: ten power cycles, then pull the ring (`s8ui132`) and read the
   `A5` lines. 0133 (edge-motion drop) is ready but not built.
+- First 0132 device result: flash OK, but the first two boots still panicked
+  (user-reported addresses `0xfffffff37c63cb`, `0xfffffff69ab8a9`, both inside
+  the zones map and `kmem_ptr_range` on a good boot, with non-page low bits);
+  only a battery-flex reconnect booted. This matches a **warm-reset** failure
+  (button reboot) versus a cold power-on. Next: cold-vs-warm test matrix, full
+  panic line, and the ring of the successful boot for the `A5` audit.
