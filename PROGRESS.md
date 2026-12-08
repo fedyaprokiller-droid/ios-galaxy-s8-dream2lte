@@ -581,3 +581,25 @@ Remaining checks and work:
   halves all channels for 7 full 1440×2960 frames at ~5 FPS; cosmetic.
   Date & Time still does not open; the «123» test and the log pull are
   postponed to the next session.
+
+## Update 2026-12-08 (2): ring decoded, 0132 alignment, snake fix
+
+- Pulled and decoded the 0131 ring (`logs/sweetlog-s8ui.txt`, 4 280 lines,
+  4 SMP samples). Preferences and kbd are alive in `mach_msg` (no `CRASH`);
+  Preferences logs `XPC connection interrupted`, kbd logs
+  `CFURLSetResourcePropertyForKey ... no scheme`. `locationd` is in a
+  continuous SIGTRAP crash loop (`pc 0x226284894`, far `0x2335005a0`), the
+  likely cause of the Date & Time hang (auto-timezone -> CoreLocation).
+- «123» is a tap/drag ambiguity: `down 41,1590` then `up 0,1709` (edge jump),
+  so UIKit cancels the tap. A clean tap on the same row is 8 px apart. Planned
+  fix 0133: anchor short taps to the down coordinate on lift.
+- `xnu/patches/0132-dreamlte-zone-kmem-16k-align.patch`: forces every
+  `zone_init`/`kmem_init` subrange and the `kmem_large_ranges` adjustments to
+  16K, aligns the `kmem_range_init` claims with `PAGE_MASK`, and prints
+  `A5 zone sizes`, `A5 zone: ... 16k=`, and `A5 kmem: MISALIGNED` so the next
+  boot can confirm the boundary. Validated with `git apply --check`.
+- S8Games snake fixed locally (head = `firstObject`, reversed initial body,
+  timer in `NSRunLoopCommonModes`); rebuild pending.
+- Next: build 0132 on `macos-15-intel`, repack BOOT (`-AdtShift 0`, 504-byte
+  cmdline), flash only `sda7`, power-cycle ten times, pull the ring and check
+  the `A5` lines; then 0133 for the tap anchor and locationd.

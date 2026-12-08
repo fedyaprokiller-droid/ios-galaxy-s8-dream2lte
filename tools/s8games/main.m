@@ -737,8 +737,14 @@ static UIColor *TetrisColor(int v) {
 - (void)newGame {
 	[self.timer invalidate];
 	self.board.snake = [NSMutableArray array];
+	/*
+	 * The head is index 0 (see -step and -drawRect), so build the body
+	 * behind it: for a rightward start the head is the rightmost cell and
+	 * the two tail cells are to its left.  Otherwise the snake would first
+	 * "move" into its own body and die immediately.
+	 */
 	int start = 10 * 20 + 5;
-	for (int i = 0; i < 3; i++) [self.board.snake addObject:@(start + i)];
+	for (int i = 0; i < 3; i++) [self.board.snake addObject:@(start - i)];
 	self.board.dirX = 1;
 	self.board.dirY = 0;
 	self.board.over = NO;
@@ -747,7 +753,9 @@ static UIColor *TetrisColor(int v) {
 	self.over = NO;
 	self.scoreLabel.text = @"0";
 	[self.board setNeedsDisplay];
-	self.timer = [NSTimer scheduledTimerWithTimeInterval:0.16 target:self selector:@selector(step) userInfo:nil repeats:YES];
+	self.timer = [NSTimer timerWithTimeInterval:0.16 target:self selector:@selector(step) userInfo:nil repeats:YES];
+	/* Common modes: keep stepping while a swipe/finger is down. */
+	[[NSRunLoop mainRunLoop] addTimer:self.timer forMode:NSRunLoopCommonModes];
 }
 
 - (int)randomFood {
@@ -771,11 +779,12 @@ static UIColor *TetrisColor(int v) {
 
 - (void)step {
 	if (self.over) return;
-	int head = self.board.snake.lastObject.intValue;
+	int head = self.board.snake.firstObject.intValue;
 	int x = head % 20 + self.board.dirX;
 	int y = head / 20 + self.board.dirY;
 	if (x < 0 || x >= 20 || y < 0 || y >= 20) { [self die]; return; }
 	int nh = y * 20 + x;
+	/* The last cell is the tail and will be vacated this tick. */
 	NSMutableArray *body = [self.board.snake mutableCopy];
 	[body removeLastObject];
 	if ([body containsObject:@(nh)]) { [self die]; return; }

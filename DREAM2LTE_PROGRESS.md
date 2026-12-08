@@ -708,3 +708,80 @@ full 1440×2960 frame each time (~119 MB of read-modify-write) at the current
 steps) is possible in a later patch. The Date & Time section still does not
 open in this boot; the «123» test is postponed, so no log was pulled yet and
 the `SMP`/`|name|` evidence is still pending.
+
+## Update 2026-12-08 (2): ring evidence, 16K alignment (0132), snake fix
+
+The fresh 0131 ring (`logs/sweetlog-s8ui.bin` / `.txt`, 263 026 B, 4 280 lines,
+4 SMP samples) was pulled and decoded.
+
+- Neither reported UI bug is a crash. Preferences and kbd stay resident; at the
+  samples they sit in `mach_msg`/run-loop (`pc 0x216c95030`, common to all
+  sampled apps). There is no `CRASH` line for them.
+- `|Preferences|` logs `XPC connection interrupted` (line 3751, 16:05:29): the
+  Date & Time table waits on an XPC round-trip that never completes.
+- `|kbd|` logs `CFURLSetResourcePropertyForKey failed ... no scheme`
+  (line 4192, 16:09:42); the keyboard resources themselves are intact.
+- `locationd` is in a continuous SIGTRAP crash loop (first at line 968, last
+  at 4156): `pc 0x226284894 lr 0x22628488c far 0x2335005a0`, crash reason
+  `0x600000001`/`ns 2`, `mh` and the caller frames change every time (dyld
+  shared cache `slide 0x54684000`). Date & Time auto-timezone uses
+  CoreLocation, so locationd is the prime suspect for the hang.
+
+The «123» failure is a coordinate problem, not a dead key. The ring shows a
+short tap whose lift drifts to the panel edge, so UIKit sees a drag, not a tap:
+
+```
+4182: S8 TOUCH: down id=0 x=41 y=1590
+4183: SWEET HID: touch 0 down at 41,1590 edge
+4184: SWEET HID: touch 0 up at 0,1709 edge
+```
+
+A clean tap on the same keyboard (`down 114,1751` -> `up 116,1743`) is only
+8 px apart and works. The ST FTS driver's `s8fts_report` ignores the leave
+event's own coordinates and reports the *last stored* motion point, which here
+is a firmware edge clamp. A candidate fix (0133) is to anchor short taps to
+the down coordinate: on `MULTI_TOUCH_LEAVE`, if the press was shorter than
+~250 ms, resend the down point once and lift there.
+
+S8Games snake: `-step` read `snake.lastObject` as the head while `-drawRect`
+and the new head insertion both treat index 0 as the head. `newGame` also built
+the body as `[start, start+1, start+2]` (behind the wrong end). Fixed to
+`firstObject`, body `start-i`, and the timer moved to `NSRunLoopCommonModes`
+so it keeps ticking while a finger is down. Local only; not rebuilt yet.
+
+### 16K alignment experiment: 0132
+
+Successful-boot zone layout is fully 16K aligned, but `kmem_large_ranges[4]`
+and `[5]` land on non-16K boundaries because `range_adjustment = size >> 3`
+is not rounded. On this A5XELTE build the pmap backs kernel VA with 16K leaf
+groups (`PAGE_SHIFT_CONST=14` above 1 GiB) while `round_page()` rounds to the
+4 KiB user page, so the early panic
+`pmap_enter_options_internal: pmap ... v 0xffff82000/0xfffeca000 is not
+PAGE_SIZE aligned` is a sub-16K range boundary.
+
+`xnu/patches/0132-dreamlte-zone-kmem-16k-align.patch` (validated with
+`git apply --check` against the 0131 build tree) does four things:
+
+- rounds every `zalloc.c` zone map/submap/meta/bits size and
+  `zone_map_range.min_address` with `round_page_size()`/`trunc_page_size()`;
+  each zone submap start is rounded up to 16K and the padding is taken from
+  the remaining VA;
+- rounds `kmem_suballoc()` `size` and fixed `addr`, `kmem_meta_size`,
+  `largest_free_size`, `ptr_range_size`, `sprayqtn_range_size` to 16K;
+- aligns `kmem_range_init` claims with `PAGE_MASK` and rounds the
+  `kmem_large_ranges` adjustments to 16K;
+- adds boot diagnostics: `A5 zone: <name> start:end size=... 16k=<0|1>`,
+  `A5 zone sizes: PAGE_SHIFT=... PAGE_SIZE=...`, and a `kernel_map` entry
+  audit `A5 kmem: MISALIGNED start:end` / `misaligned entries=N`.
+
+Because `round_page()` already uses `PAGE_MASK` in kernel builds, the `_size`
+swaps are mostly explicit no-ops; the behavioural changes are the zone-submap
+start padding, the `kmem_range_init` `PAGE_MASK` locate and the rounded large
+range adjustments. The diagnostics are what will confirm or refute a remaining
+sub-16K range on the next boot.
+
+Next: build 0132 (`workflow_dispatch`, `runner=macos-15-intel`, the pool that
+started the previous successful run in seconds), repack BOOT with
+`-AdtShift 0` and the exact 504-byte cmdline, flash only `sda7`, then power-cycle
+ten times and read `A5 zone sizes`, `A5 zone:` and `A5 kmem:` from the ring.
+Then build 0133 (tap anchor + optional locationd workaround).

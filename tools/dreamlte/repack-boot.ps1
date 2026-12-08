@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$Out,
     [string]$Adt = 'out\dream2lte-1792m.adt',
     [string]$HeaderBoot = 'out\BOOT-dream2lte-0129-c8-1792m.img',
-    [string]$Loader = 'shim\dreamlte\out\Image'
+    [string]$Loader = 'shim\dreamlte\out\Image',
+    [int]$AdtShift = 0
 )
 # Repack a Galaxy S8/S8+ (dream2lte) BOOT image on Windows, without WSL:
 # tools\dreamlte\make-boot.sh needs bash, realpath and the cross loader build,
@@ -42,7 +43,7 @@ New-Item -ItemType Directory -Force $work | Out-Null
 $payload = Join-Path (Split-Path $Out -Parent) ((Split-Path $Out -Leaf) -replace '\.img$', '.bin')
 if (-not $payload) { $payload = Join-Path $work 'payload.bin' }
 
-& $python (Join-Path $repo 'tools\mkpayload.py') $Kernel $Adt $payload --cmdline $Cmdline
+& $python (Join-Path $repo 'tools\mkpayload.py') $Kernel $Adt $payload --cmdline $Cmdline --adt-shift $AdtShift
 if ($LASTEXITCODE -ne 0) { throw 'mkpayload failed' }
 & $python (Join-Path $repo 'tools\dreamlte_mkboot.py') $HeaderBoot $Loader $payload $Out
 if ($LASTEXITCODE -ne 0) { throw 'mkboot failed' }

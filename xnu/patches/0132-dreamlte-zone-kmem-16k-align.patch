@@ -1,0 +1,326 @@
+diff --git a/osfmk/kern/zalloc.c b/osfmk/kern/zalloc.c
+--- a/osfmk/kern/zalloc.c
++++ b/osfmk/kern/zalloc.c
+@@ -9774,30 +9774,50 @@
+ 	vm_map_address_t addr;
+ 	vm_offset_t submap_start, submap_end;
+ 	vm_size_t submap_size;
+ 	vm_map_t  submap;
+ 	vm_prot_t prot = VM_PROT_DEFAULT;
+ 	vm_prot_t prot_max = VM_PROT_ALL;
+ 	kern_return_t kr;
+ 
+-	submap_size = trunc_page(zone_sub_map_numer * *remaining_size /
++	submap_size = trunc_page_size(zone_sub_map_numer * *remaining_size /
+ 	    *remaining_denom);
+-	submap_start = *submap_min;
++	/*
++	 * SWEET: the pmap backs kernel VA with PAGE_SIZE (16 KiB) leaf groups
++	 * even though the advertised user page is 4 KiB, so a submap that
++	 * starts on a 4 or 8 KiB boundary makes the first fault in it trip
++	 * the PAGE_SIZE check in pmap_enter_options().  Pin every zone submap
++	 * to a PAGE_SIZE boundary; the padding comes out of the remaining VA.
++	 */
++	submap_start = round_page_size(*submap_min);
++	if (submap_start != *submap_min) {
++		vm_offset_t align_pad = submap_start - *submap_min;
++
++		assert(*remaining_size >= align_pad);
++		*remaining_size -= align_pad;
++		*submap_min = submap_start;
++	}
+ 
+ 	if (idx == Z_SUBMAP_IDX_READ_ONLY) {
+ 		vm_offset_t submap_padding = pmap_ro_zone_align(submap_start) - submap_start;
+ 		submap_start += submap_padding;
+ 		submap_size = pmap_ro_zone_align(submap_size);
+ 		assert(*remaining_size >= (submap_padding + submap_size));
+ 		*remaining_size -= submap_padding;
+ 		*submap_min = submap_start;
+ 	}
+ 
+ 	submap_end = submap_start + submap_size;
++#if DEBUG || DEVELOPMENT
++	printf("A5 zone: %-5s %#lx:%#lx size=%#lx 16k=%d\n",
++	    zone_submaps_names[idx], (unsigned long)submap_start,
++	    (unsigned long)submap_end, (unsigned long)submap_size,
++	    ((submap_start | submap_size) & PAGE_MASK) == 0);
++#endif /* DEBUG || DEVELOPMENT */
+ 	if (idx == Z_SUBMAP_IDX_VM) {
+ 		vm_packing_verify_range("vm_compressor",
+ 		    submap_start, submap_end, VM_PACKING_PARAMS(C_SLOT_PACKED_PTR));
+ 		vm_packing_verify_range("vm_page",
+ 		    submap_start, submap_end, VM_PACKING_PARAMS(VM_PAGE_PACKED_PTR));
+ 	}
+ 
+ 	vmco = VM_MAP_CREATE_NEVER_FAULTS;
+@@ -10060,17 +10080,17 @@
+ 
+ __startup_func
+ static inline vm_offset_t
+ zone_restricted_va_max(void)
+ {
+ 	vm_offset_t compressor_max = VM_PACKING_MAX_PACKABLE(C_SLOT_PACKED_PTR);
+ 	vm_offset_t vm_page_max    = VM_PACKING_MAX_PACKABLE(VM_PAGE_PACKED_PTR);
+ 
+-	return trunc_page(MIN(compressor_max, vm_page_max));
++	return trunc_page_size(MIN(compressor_max, vm_page_max));
+ }
+ 
+ __startup_func
+ static void
+ zone_set_map_sizes(void)
+ {
+ 	vm_size_t zsize;
+ 	vm_size_t zsizearg;
+@@ -10095,58 +10115,69 @@
+ 	}
+ 	if (zsizearg == 0 && zsize > ZONE_MAP_MAX) {
+ 		/* if zsize boot-arg not present and zsize exceeds platform maximum, clip zsize */
+ 		printf("NOTE: zonemap size reduced from 0x%lx to 0x%lx\n",
+ 		    (uintptr_t)zsize, (uintptr_t)ZONE_MAP_MAX);
+ 		zsize = ZONE_MAP_MAX;
+ 	}
+ 
+-	zone_pages_wired_max = (uint32_t)atop(trunc_page(zsize));
++	zone_pages_wired_max = (uint32_t)atop(trunc_page_size(zsize));
+ 
+ 
+ 	/*
+ 	 * Declare restrictions on zone max
+ 	 */
+-	vm_offset_t vm_submap_size = round_page(
++	vm_offset_t vm_submap_size = round_page_size(
+ 		(submap_ratios[Z_SUBMAP_IDX_VM] * ZONE_MAP_VA_SIZE) /
+ 		zone_submap_ratios_denom());
+ 
+ #if CONFIG_PROB_GZALLOC
+ 	vm_submap_size += pgz_get_size();
+ #endif /* CONFIG_PROB_GZALLOC */
+ 	if (os_sub_overflow(zone_restricted_va_max(), vm_submap_size,
+ 	    &zone_map_range.min_address)) {
+ 		zone_map_range.min_address = 0;
+ 	}
+-
+-	zone_meta_size = round_page(atop(ZONE_MAP_VA_SIZE) *
++	/* SWEET: keep the whole zone map on a PAGE_SIZE boundary. */
++	zone_map_range.min_address = trunc_page_size(zone_map_range.min_address);
++
++	zone_meta_size = round_page_size(atop(ZONE_MAP_VA_SIZE) *
+ 	    sizeof(struct zone_page_metadata)) + ZONE_GUARD_SIZE * 2;
+ 
+ 	static_assert(ZONE_MAP_MAX / (CHAR_BIT * KALLOC_MINSIZE) <=
+ 	    ZBA_PTR_MASK + 1);
+-	zone_bits_size = round_page(ptoa(zone_pages_wired_max) /
++	zone_bits_size = round_page_size(ptoa(zone_pages_wired_max) /
+ 	    (CHAR_BIT * KALLOC_MINSIZE));
+ 
+ #if VM_TAG_SIZECLASSES
+ 	if (zone_tagging_on) {
+ 		zba_xtra_shift = (uint8_t)fls(sizeof(vm_tag_t) - 1);
+ 	}
+ 	if (zba_xtra_shift) {
+ 		/*
+ 		 * if we need the extra space range, then limit the size of the
+ 		 * bitmaps to something reasonable instead of a theoretical
+ 		 * worst case scenario of all zones being for the smallest
+ 		 * allocation granule, in order to avoid fake VA pressure on
+ 		 * other parts of the system.
+ 		 */
+-		zone_bits_size = round_page(zone_bits_size / 8);
+-		zone_xtra_size = round_page(zone_bits_size * CHAR_BIT << zba_xtra_shift);
++		zone_bits_size = round_page_size(zone_bits_size / 8);
++		zone_xtra_size = round_page_size(zone_bits_size * CHAR_BIT << zba_xtra_shift);
+ 	}
+ #endif /* VM_TAG_SIZECLASSES */
++
++#if DEBUG || DEVELOPMENT
++	printf("A5 zone sizes: PAGE_SHIFT=%d PAGE_SIZE=%#lx min=%#lx "
++	    "vm_submap=%#lx meta=%#lx bits=%#lx xtra=%#lx\n",
++	    PAGE_SHIFT, (unsigned long)PAGE_SIZE,
++	    (unsigned long)zone_map_range.min_address,
++	    (unsigned long)vm_submap_size, (unsigned long)zone_meta_size,
++	    (unsigned long)zone_bits_size, (unsigned long)zone_xtra_size);
++#endif /* DEBUG || DEVELOPMENT */
+ }
+ STARTUP(KMEM, STARTUP_RANK_FIRST, zone_set_map_sizes);
+ 
+ /*
+  * Can't use zone_info.zi_map_range at this point as it is being used to
+  * store the range of early pmap memory that was stolen to bootstrap the
+  * necessary VM zones.
+  */
+diff --git a/osfmk/vm/vm_kern.c b/osfmk/vm/vm_kern.c
+--- a/osfmk/vm/vm_kern.c
++++ b/osfmk/vm/vm_kern.c
+@@ -1059,27 +1059,36 @@
+ 	kms_flags_t             flags,
+ 	vm_tag_t                tag)
+ {
+ 	vm_map_kernel_flags_t vmk_flags = VM_MAP_KERNEL_FLAGS_NONE;
+ 	vm_map_offset_t map_addr = 0;
+ 	kmem_return_t kmr = { };
+ 	vm_map_t map;
+ 
++	/*
++	 * SWEET: the pmap maps kernel VA in PAGE_SIZE (16 KiB) leaf groups in
++	 * the >1 GiB configuration.  Rounding only to the 4 KiB user page
++	 * leaves submaps (ipc, compressor, zone metadata, ...) that start or
++	 * end on a 4/8 KiB boundary, and the first fault in them trips the
++	 * PAGE_SIZE check in pmap_enter_options().  Keep the whole submap on
++	 * PAGE_SIZE boundaries.
++	 */
++	size = round_page_size(size);
+ 	assert(page_aligned(size));
+ 	assert(parent->pmap == kernel_pmap);
+ 
+ 	vm_map_kernel_flags_set_vmflags(&vmk_flags, vm_flags, tag);
+ 
+ 	if (parent == kernel_map) {
+ 		assert(vmk_flags.vmf_overwrite || (flags & KMS_DATA));
+ 	}
+ 
+ 	if (vmk_flags.vmf_fixed) {
+-		map_addr = trunc_page(*addr);
++		map_addr = trunc_page_size(*addr);
+ 	}
+ 
+ 	pmap_reference(vm_map_pmap(parent));
+ 	map = vm_map_create_options(vm_map_pmap(parent), 0, size, vmc_options);
+ 
+ 	/*
+ 	 * 1. vm_map_enter() will consume one ref on success.
+ 	 *
+@@ -3487,17 +3496,17 @@
+ 	ptr_range_size -= PAGE_SIZE;
+ 	ptr_range_size *= KMEM_CHUNK_SIZE_MIN;
+ 	ptr_range_size /= (KMEM_CHUNK_SIZE_MIN + sizeof(struct kmem_page_meta));
+ 
+ 	kmem_ptr_chunks = ptr_range_size / KMEM_CHUNK_SIZE_MIN;
+ 	ptr_range_size = kmem_ptr_chunks * KMEM_CHUNK_SIZE_MIN;
+ 
+ 	kmem_meta_num = kmem_ptr_chunks + 2;
+-	kmem_meta_size = round_page(kmem_meta_num * sizeof(struct kmem_page_meta));
++	kmem_meta_size = round_page_size(kmem_meta_num * sizeof(struct kmem_page_meta));
+ 
+ 	assert(kmem_meta_size + ptr_range_size <= org_ptr_range_size);
+ 	/*
+ 	 * Add claims for kmem's ranges
+ 	 */
+ 	for (uint32_t i = 0; i < kmem_ptr_ranges; i++) {
+ 		struct kmem_range_startup_spec kmem_spec = {
+ 			.kc_name = "kmem_ptr_range",
+@@ -3521,17 +3530,17 @@
+ 
+ __startup_func
+ static void
+ kmem_add_extra_claims(void)
+ {
+ 	vm_map_size_t largest_free_size = 0, total_claims = 0;
+ 
+ 	vm_map_sizes(kernel_map, NULL, NULL, &largest_free_size);
+-	largest_free_size = trunc_page(largest_free_size);
++	largest_free_size = trunc_page_size(largest_free_size);
+ 
+ 	/*
+ 	 * kasan and configs w/o *TRR need to have just one ptr range due to
+ 	 * resource constraints.
+ 	 */
+ #if !ZSECURITY_CONFIG(KERNEL_PTR_SPLIT)
+ 	kmem_ptr_ranges = 1;
+ #endif
+@@ -3551,18 +3560,18 @@
+ 	 */
+ 	ptr_range_size = largest_free_size / ((kmem_ptr_ranges + 1) * 2);
+ 	sprayqtn_range_size = ptr_range_size;
+ 
+ 	if (sprayqtn_range_size > (sane_size / 2)) {
+ 		sprayqtn_range_size = sane_size / 2;
+ 	}
+ 
+-	ptr_range_size = round_page(ptr_range_size);
+-	sprayqtn_range_size = round_page(sprayqtn_range_size);
++	ptr_range_size = round_page_size(ptr_range_size);
++	sprayqtn_range_size = round_page_size(sprayqtn_range_size);
+ 
+ 
+ 	data_range_size = largest_free_size
+ 	    - (ptr_range_size * kmem_ptr_ranges)
+ 	    - sprayqtn_range_size;
+ 
+ 	/*
+ 	 * Add claims for kmem's ranges
+@@ -3634,17 +3643,17 @@
+ 
+ 	/*
+ 	 * Apply restrictions and determine range for each claim
+ 	 */
+ 	for (uint32_t i = 0; i < kmem_claim_count; i++) {
+ 		vm_map_offset_t end = 0;
+ 		struct kmem_range_startup_spec sp = kmem_claims[i];
+ 		struct mach_vm_range *sp_range = sp.kc_range;
+-		if (vm_map_locate_space(kernel_map, sp.kc_size, 0,
++		if (vm_map_locate_space(kernel_map, sp.kc_size, PAGE_MASK,
+ 		    VM_MAP_KERNEL_FLAGS_ANYWHERE(), &start, NULL) != KERN_SUCCESS) {
+ 			panic("kmem_range_init: vm_map_locate_space failing for claim %s",
+ 			    sp.kc_name);
+ 		}
+ 
+ 		end = start + sp.kc_size;
+ 		/*
+ 		 * Re-adjust ranges if restriction not met
+@@ -3700,27 +3709,52 @@
+ __startup_func
+ static void
+ kmem_range_init(void)
+ {
+ 	vm_size_t range_adjustment;
+ 
+ 	kmem_scramble_ranges();
+ 
+-	range_adjustment = sprayqtn_range_size >> 3;
++	range_adjustment = round_page_size(sprayqtn_range_size >> 3);
+ 	kmem_large_ranges[KMEM_RANGE_ID_SPRAYQTN].min_address =
+ 	    kmem_ranges[KMEM_RANGE_ID_SPRAYQTN].min_address + range_adjustment;
+ 	kmem_large_ranges[KMEM_RANGE_ID_SPRAYQTN].max_address =
+ 	    kmem_ranges[KMEM_RANGE_ID_SPRAYQTN].max_address;
+ 
+-	range_adjustment = data_range_size >> 3;
++	range_adjustment = round_page_size(data_range_size >> 3);
+ 	kmem_large_ranges[KMEM_RANGE_ID_DATA].min_address =
+ 	    kmem_ranges[KMEM_RANGE_ID_DATA].min_address + range_adjustment;
+ 	kmem_large_ranges[KMEM_RANGE_ID_DATA].max_address =
+ 	    kmem_ranges[KMEM_RANGE_ID_DATA].max_address;
++
++#if DEBUG || DEVELOPMENT
++	/*
++	 * SWEET: audit every kernel_map entry.  Anything that starts or ends
++	 * on a sub-PAGE_SIZE boundary is a latent pmap_enter_options() panic
++	 * once it is faulted in; name it now instead of crashing in the field.
++	 */
++	{
++		vm_map_entry_t e;
++		int bad = 0;
++
++		for (e = vm_map_first_entry(kernel_map);
++		    e != vm_map_to_entry(kernel_map); e = e->vme_next) {
++			if ((e->vme_start | e->vme_end) & PAGE_MASK) {
++				printf("A5 kmem: MISALIGNED %#lx:%#lx\n",
++				    (unsigned long)e->vme_start,
++				    (unsigned long)e->vme_end);
++				if (++bad >= 16) {
++					break;
++				}
++			}
++		}
++		printf("A5 kmem: misaligned entries=%d\n", bad);
++	}
++#endif /* DEBUG || DEVELOPMENT */
+ 
+ 	pmap_init();
+ 	kmem_metadata_init();
+ 	kmem_sizeclass_init();
+ 
+ #if DEBUG || DEVELOPMENT
+ 	for (kmem_range_id_t i = 1; i < KMEM_RANGE_COUNT; i++) {
+ 		vm_size_t range_size = mach_vm_range_size(&kmem_large_ranges[i]);
