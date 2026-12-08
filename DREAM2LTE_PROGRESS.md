@@ -1142,7 +1142,29 @@ the 7 feature registers (`as` now comes from 0x18),
 If the boot hangs in the power-off sequence, reflash the 0134 image (no
 `dreamgpu`) to recover.
 
-Next after a clean 0136 boot: a small userland tool that opens
-`ExynosMaliGPU` and exercises selectors 0/2/5/6, then a minimal
-job-submission test; also try disabling auto time zone / locationd for
-the Date & Time hang.
+**0136 device result (2026-12-09 00:20 +03).** Flashed to `sda7` and read
+back byte-for-byte (`F32B85AC…D7BFD39`). Ring `logs/sweetlog-136.txt`:
+
+- `pd-g3d before: cfg 0x0000000f status 0xf`;
+- `GPU_ID 0x60a00001 = Mali-G71 (Bifrost gen1) (arch 6.0 rev 10 product 0)`;
+- `L2 0x07130206 core 0x00000000 tiler 0x00000809 mem 0x00000301
+  mmu 0x00002830 as 0x000000ff js 0x00000007`;
+- `MMU VA 48 bits PA 40 bits, 3 job slots`;
+- `pd-g3d left off, status 0x0`;
+- `probe complete (user client ready)`.
+
+The forced power-off works: the domain went from `0xf` to `0x0`, and the
+phone stayed noticeably cooler than on 0135 (the user confirmed it did not
+heat). `AS_PRESENT 0xff` = 8 address spaces; `CORE_FEATURES` still reads 0,
+which likely needs a GPU soft reset before the read or is not populated on
+this G71 -- the other feature registers are sane.
+
+The screen stayed black, but iOS was running: SpringBoard/backboardd created
+surfaces (`1125x2436`), `SWEET FB: display on`, touch and key events arrived,
+and the log still shows the pre-existing `CRASH locationd ... sig 5` loop.
+No GPU fault and no panic. The iOS fuel gauge read 39% / 3724 mV while TWRP
+read 23%; the charger was not connected (`external=0 charging=0`).
+
+Next: a small userland tool that opens `ExynosMaliGPU` and exercises
+selectors 0/2/5/6, then a minimal job-submission test; separately try
+disabling auto time zone / locationd for the Date & Time hang.
