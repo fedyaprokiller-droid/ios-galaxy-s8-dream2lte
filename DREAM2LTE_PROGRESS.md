@@ -1107,3 +1107,42 @@ Next stage (0136), still behind `dreamgpu=1`: (a) decode GPU_ID and log
 already on (verify child `pd_isphq` is off first) so a probe boot does not
 bake the SoC; (c) add `ExynosMaliGPUUserClient` with validated MMIO
 read/write selectors and command-buffer mapping.
+
+**0136 built (2026-12-08).** Patch
+`xnu/patches/0136-dreamlte-mali-gpu-userclient.patch` (19 852 B, git blob
+`94d15518df71937063ad62a12d9cfc59ec28528e`) is commit `1cd4fdf`. The push
+run `48161167310` was cancelled by the dispatched run `48161208067`
+(`macos-15-intel`, 14 min, success).
+
+The kernel contains `ExynosMaliGPUUserClient` (27 hits), the
+`Mali-G71 (Bifrost gen1)` decode and `pd-g3d left off`. The user client
+adds selectors 0 read32, 1 write32, 2 powerOn, 3 powerOff, 4 mapCmd,
+5 info, 6 cmdPage over a 64 KiB shared kernel/user buffer, and
+`clientClose` forces the domain off. `start()` now always drops `pd-g3d`,
+even when the bootloader left it on; that is the 0135 heating fix.
+
+| file | size | SHA-256 |
+| --- | --- | --- |
+| `out/ci-xnu-48161208067/kernel.development.a5xelte` | 17 097 160 B | `2cf3cc79312a56d90c2fe172a491b9c3a9eec4ddee70c7e83e582b1a1c4b9d17` |
+| `out/dream2lte-1792m-gpu.adt` (unchanged) | 12 548 B | `8d4b44e848adc81673cb081683f8f03f865f4061c59127dbf0a4f8445243b201` |
+| `out/cmdline-0136.txt` | 515 B | 504-byte base + ` dreamgpu=1`, byte-identical to 0135 |
+| `out/BOOT-dream2lte-0136-c8-1792m.bin` | 16 520 912 B | `1fa7453c3d84df31324bd51e87df58cd4e05d3bf1d3f7e15c1ebf9da35bdfa7d` |
+| `out/BOOT-dream2lte-0136-c8-1792m.img` | 16 814 096 B | `f32b85ac1070b89cb7ee9607147fc5e3b30279afba492b2655eb671cdd7bfd39` |
+
+The image is 4 096 B larger than 0135 (kernel grew 4 680 B); the payload
+cmdline reads back 515 B, byte-identical, and the ADT still carries
+`samsung,dreamlte-mali` / `samsung,exynos8895-mali`.
+
+On device (flash `sda7`, readback verify, boot with the built-in
+`dreamgpu=1`): expect
+`SWEET GPU: pd-g3d before: cfg 0x0000000f status 0xf`,
+`GPU_ID 0x60a00001 = Mali-G71 (Bifrost gen1) (arch 6.0 rev 10 product 0)`,
+the 7 feature registers (`as` now comes from 0x18),
+`pd-g3d left off, status 0x0` and `user client ready`, and no SoC heating.
+If the boot hangs in the power-off sequence, reflash the 0134 image (no
+`dreamgpu`) to recover.
+
+Next after a clean 0136 boot: a small userland tool that opens
+`ExynosMaliGPU` and exercises selectors 0/2/5/6, then a minimal
+job-submission test; also try disabling auto time zone / locationd for
+the Date & Time hang.
