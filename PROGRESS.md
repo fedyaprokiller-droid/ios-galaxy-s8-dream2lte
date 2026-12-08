@@ -576,3 +576,8 @@ Remaining checks and work:
   `sweetnull=Preferences,kbd,MobileSMS,NewTerm,SpringBoard,backboardd`.
 - Next: user tests power / Date & Time / «123», then the console ring is
   pulled as `s8ui` and the `SMP` and `|name|` lines are inspected.
+- First result: the user confirmed 0130 works (panel off on power, instant
+  wake). The blank is a ~3 s gradual fade because the existing vsync fade
+  halves all channels for 7 full 1440×2960 frames at ~5 FPS; cosmetic.
+  Date & Time still does not open; the «123» test and the log pull are
+  postponed to the next session.

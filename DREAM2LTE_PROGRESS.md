@@ -697,3 +697,14 @@ leave each broken state ≥5 min, then return to TWRP and pull the ring with
 `tools/dreamlte/pull-sweetlog.ps1 -Name s8ui`; symbolicate `SMP` lines with
 `tools/dreamlte/symbolicate-smp.sh` and read the `|Preferences|`, `|MobileSMS|`
 and `|kbd|` lines.
+
+**First on-device result (2026-12-08).** The user confirmed that the power
+button now blanks the panel and wakes it: 0130 works. Blanking is slow
+(~3 s, a gradual fade), waking is instant. The cause is the existing fade in
+`SweetFramebuffer.cpp`: `kSweetFBRequestPowerChange` sets `fPowerOff` and the
+vsync callback halves every channel for 7 frames (`step <= 6`), rewriting the
+full 1440×2960 frame each time (~119 MB of read-modify-write) at the current
+~5 FPS, so the 7-step fade takes seconds. It is cosmetic; a faster fade (1–2
+steps) is possible in a later patch. The Date & Time section still does not
+open in this boot; the «123» test is postponed, so no log was pulled yet and
+the `SMP`/`|name|` evidence is still pending.
