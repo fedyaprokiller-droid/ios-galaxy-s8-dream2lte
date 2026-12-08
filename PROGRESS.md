@@ -627,3 +627,18 @@ Remaining checks and work:
   `sda7`, readback verified. Next on device: boot it (battery reconnect first),
   tap «123», then grep the ring for the drop-edge line; 0133 is touch-only, so
   a panic there is still the unrelated probabilistic one.
+
+## GPU path (2026-12-08)
+
+- Audited `SweetFramebuffer`: one copy per presented frame per enabled layer
+  (1-2 layers, full panel 17 MB at 1440x2960), WC panel mapping, cacheable
+  source alias, 60 Hz DECON/timer, up to 20 ms frame-done wait, 1.1 KB
+  malloc/free per timer frame.
+- `0134-dreamlte-framebuffer-fast-copy.patch` (pushed `b0f67d2`): LDP/STP
+  128-bit row copy + `prfm` (GPR, not NEON, to preserve the client's v0-v31),
+  reusable timer record, `SWEET FB: perf ... us/frame ... MB/s`, optional
+  `sweetfb_nowait=1`. `xnu` run `48144214923` on `macos-15-intel`.
+- Mali-G71 MP20 is at `0x13900000` (not `0x11500000`, that is dwmmc2), IRQs
+  SPI 59/60/61 (GPU/JOB/MMU), CMU_G3D `0x13800000`, PMU pd-g3d
+  `0x164840e0/0x164840e4`; pmucal `g3d_on` is AP-drivable. Planned 0135:
+  `ExynosMaliGPU` IOKit probe behind `dreamgpu=1` + `/arm-io/gpu` ADT node.

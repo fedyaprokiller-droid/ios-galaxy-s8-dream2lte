@@ -881,3 +881,91 @@ cold-vs-warm matrix: full power-off + wait versus Power+VolDown, and record
 which one panics; the panic photo/text remains the required artifact for the
 next kernel step (0134: later-rank kmem audit plus `__builtin_return_address`
 at the unaligned-VA check).
+
+
+## GPU path (started 2026-12-08)
+
+### Stage 1: SweetFramebuffer audit and 0134
+
+Audit of `iokit/Kernel/arm/SweetFramebuffer.cpp` as built by 0124/0127/0130:
+
+- `present()` runs once per shown frame and copies every enabled layer rect
+  row by row, BGRA -> BGRA, with no conversion or scaling. Real frames carry
+  1-2 layers, so a frame is 1-2 copies; the main full-panel layer alone is
+  1440x2960x4 = 17.0 MB (or 10.4 MB at 1080x2400).
+- `swap()` only records the latest frame; it presents immediately when the
+  `sweetfb_hz` gap has elapsed, otherwise the 60 Hz timer presents it.
+  `fDirty` is cleared under `fLock`, so the same frame is not copied twice.
+- DECON sync: `sweet_fb_wait_frame_done()` clears the frame-done bit and
+  waits up to 20 ms for the next one, so a present can add up to one panel
+  frame of latency.
+- The panel is `IOMemoryDescriptor::withPhysicalAddress` +
+  `map(kIOMapWriteCombineCache)`: normal non-cacheable / write-combining,
+  which is the right mode for scanout (no cache maintenance needed). Source
+  IOSurfaces are `IOBufferMemoryDescriptor`s read through `getBytesNoCopy()`
+  (ordinary cacheable aliases of the user's `kIOMapDefaultCache` mapping), so
+  the source read hits cache; this is coherent as long as the surface's
+  `IOSurfaceCacheMode` stays default.
+- The vsync timer is fixed at 60 Hz (16667 us); `sweetfb_hz` only throttles
+  the copy rate. The DECON was measured at 60 Hz (30 frame-done in 0.5 s), so
+  60 Hz is the real ceiling.
+- Timer-path overhead: a 1132-byte `IOMallocData`/`IOFreeData` pair per
+  presented frame.
+
+`xnu/patches/0134-dreamlte-framebuffer-fast-copy.patch` (git apply --check
+clean) changes only `SweetFramebuffer.cpp`:
+
+- replaces the per-row `memcpy` with a 128-bit LDP/STP stream and a
+  `prfm pldl1strm` every 128 bytes. It deliberately uses general-purpose
+  registers rather than NEON `ld1/st1`: `swap()` runs in the client thread's
+  context and the kernel does not preserve v0-v31 for it, so NEON would
+  corrupt the caller's SIMD state. LDP/STP still move 16 bytes per
+  instruction; rows are 4-byte aligned so the 16-byte tail stays `memcpy`.
+- removes the per-frame allocation by keeping the swap record in the timer's
+  `fVsyncRec`;
+- adds `SWEET FB: perf N frames N MB N us/frame N MB/s` every 300 presented
+  frames (copy time measured with `absolutetime_to_nanoseconds`);
+- adds `sweetfb_nowait=1` to skip the frame-done sync for a tearing/latency
+  experiment; default is unchanged.
+
+Build: `xnu` run `48144214923` (`macos-15-intel`, head `b0f67d2`), dispatched
+2026-12-08. On the device: boot, then check the `perf` lines in the ring; the
+copy rate can then be raised with `sweetfb_hz=60` (cmdline only) and the
+`us/frame`/`MB/s` numbers show whether the CPU has headroom.
+
+### Stage 2 research: Mali-G71 MP20 address map
+
+The user-supplied `gpu@11500000` is not the GPU on this SoC: both mainline
+Linux and the Samsung 8895 vendor DT put `dwmmc2` (the microSD controller)
+at 0x11500000. The vendor tree's GPU node is `mali@13900000` (mainline has
+no GPU node yet):
+
+| block | base | notes |
+| --- | --- | --- |
+| Mali-G71 MP20 | `0x13900000`, `0x5000` | vendor `mali@13900000`, `arm,mali` |
+| GIC IRQs | SPI 60 JOB, 61 MMU, 59 GPU | all `IRQ_TYPE_LEVEL_HIGH` |
+| CMU_G3D | `0x13800000`, `0x8000` | PLL, gate and QCH registers |
+| PMU pd-g3d | `0x164840e0` config / `0x164840e4` status | bits[3:0] = `0xf` = on |
+
+`drivers/soc/samsung/cal-if/exynos8895/pmucal_local_exynos8895.h` gives the
+documented G3D power-on sequence (the AP can drive it directly; this is not
+an ACPM-only domain):
+
+1. CMU_G3D +0x148 (PLL_CON2_G3D) <- `0x30000003`;
+2. CMU_G3D +0x140 (PLL_CON0_G3D) bit 4 = 1;
+3. CMU_G3D +0x100 (mux EMBEDDED_G3D_USER) bit 4 = 1;
+4. PMU +0x40e0 bits[3:0] = `0xf`;
+5. poll PMU +0x40e4 bits[3:0] == `0xf` (power-on ack).
+
+Clock gates in CMU_G3D (from `cmucal-sfr.c`): AGPU +0x201c, AXI2APB +0x2020,
+BUSIF_HPMG3D +0x2024, LHM_AXI_P +0x2028, LHS_AXI_G3DSFR +0x202c,
+PMU_G3D +0x2030, RSTNSYNC +0x2034, SYSREG_G3D +0x2038, XIU_P +0x203c,
+G3D_CMU +0x2004. Panfrost reads `GPU_ID` at GPU +0x0 (G71 is Bifrost gen1).
+
+Planned 0135: an `ExynosMaliGPU : IOService` personality
+(`IONameMatch = samsung,exynos8895-mali`, provider `IOPlatformDevice`), an
+`/arm-io/gpu` ADT node, and a `dreamgpu=1` boot-arg gate. `start()` maps the
+three blocks, runs the sequence above, reads `GPU_ID`, logs it, then runs the
+reverse power-off sequence so an unmodified boot is unaffected. The gate is
+required: reading a powered-off/ungated peripheral can hang the APB/AXI bus
+on Exynos. The earlier kmem-audit idea moves to 0136.
