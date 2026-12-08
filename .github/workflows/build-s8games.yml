@@ -1,0 +1,77 @@
+name: build-s8games
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "tools/s8games/**"
+      - ".github/workflows/build-s8games.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Build S8Games.app
+        run: |
+          set -euo pipefail
+          APP=S8Games.app
+          rm -rf build
+          mkdir -p "build/$APP"
+          xcrun -sdk iphoneos clang \
+            -arch arm64 \
+            -miphoneos-version-min=16.0 \
+            -fobjc-arc \
+            -O2 \
+            -Wno-deprecated-declarations \
+            -Wno-nullability-completeness \
+            -Wno-unused-parameter \
+            -framework UIKit \
+            -framework QuartzCore \
+            -framework CoreGraphics \
+            -framework Foundation \
+            -o "build/$APP/S8Games" \
+            tools/s8games/main.m
+          cp tools/s8games/Info.plist "build/$APP/Info.plist"
+          cp tools/s8games/*.png "build/$APP/"
+          printf 'APPL????' > "build/$APP/PkgInfo"
+          plutil -lint "build/$APP/Info.plist"
+          file "build/$APP/S8Games"
+
+      - name: Ad-hoc sign with entitlements
+        run: |
+          set -euo pipefail
+          codesign --force --sign - \
+            --entitlements tools/s8games/entitlements.plist \
+            build/S8Games.app
+          codesign --verify --deep --strict --verbose=2 build/S8Games.app
+
+      - name: Package IPA and app zip
+        run: |
+          set -euo pipefail
+          mkdir -p build/Payload
+          cp -R build/S8Games.app build/Payload/
+          (cd build && zip -qry S8Games.ipa Payload)
+          ditto -c -k --sequesterRsrc --keepParent build/S8Games.app build/S8Games.app.zip
+          ls -l build/S8Games.ipa build/S8Games.app.zip
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: s8games
+          path: |
+            build/S8Games.ipa
+            build/S8Games.app.zip
+          if-no-files-found: error
