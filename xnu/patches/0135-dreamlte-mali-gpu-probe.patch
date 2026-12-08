@@ -5,7 +5,7 @@ diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
      "     'IONameMatch'     = 'sweet,display';"
  #endif
      "   },"
-+#if defined(ARM64_BOARD_CONFIG_A5XELTE) && defined(DREAMLTE)
++#if defined(ARM64_BOARD_CONFIG_A5XELTE)
 +    "   {"
 +    "     'IOClass'         = ExynosMaliGPU;"
 +    "     'IOProviderClass' = IOPlatformDevice;"
