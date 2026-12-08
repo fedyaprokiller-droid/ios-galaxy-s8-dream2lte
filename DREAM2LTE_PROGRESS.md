@@ -1023,3 +1023,44 @@ selectors for (a) mapping a page-aligned command buffer, (b) a serialised
 "write a register / read a register" pair for bench tests, (c) later, job
 submission descriptors. Keep it behind the same `dreamgpu=1` gate and only
 expose MMIO through a validated offset range.
+
+
+**0134/0135 built (2026-12-08).** The first `xnu` run `48144214923` failed in
+the 0134 code: `absolutetime_to_nanoseconds()` is `void f(uint64_t, uint64_t *)`
+in xnu-8796, not a returning function. Fixed in `74db59b` (run `48146503794`
+succeeded) and the docs/0135 personality then needed one more change: the
+`KernelConfigTables.cpp` gpu block must not test `DREAMTLETE` (a header-only
+define this file never includes; the compiler only passes
+`ARM64_BOARD_CONFIG_A5XELTE`), or the personality is compiled out. Final run
+`48149875571` (head `3511fbc`, `macos-15-intel`) succeeded; the kernel contains
+`samsung,dreamlte-mali`, `samsung,exynos8895-mali`, `ExynosMaliGPU`,
+`dreamgpu`, `SWEET GPU: GPU_ID` and `SWEET FB: perf`.
+
+| file | size | SHA-256 |
+| --- | --- | --- |
+| `out/ci-xnu-48149875571/kernel.development.a5xelte` | 17 092 480 B | `b7551b5507abe90062414e753028b5ffd54b8848a8fad94673bbe607466eb5c6` |
+| `out/dream2lte-1792m-gpu.adt` | 12 548 B | `8d4b44e848adc81673cb081683f8f03f865f4061c59127dbf0a4f8445243b201` |
+| `out/BOOT-dream2lte-0134-c8-1792m.bin` | 16 516 032 B | `689580230f446e6f0860a29296f2a48eb26c10a6bdfca04671ea4cb7415ce1b6` |
+| `out/BOOT-dream2lte-0134-c8-1792m.img` | 16 810 000 B | `a5538fe14a7aea6cfbe85120b5407460208c0dffff50d9b65e16cb83ab069126` |
+| `out/BOOT-dream2lte-0135-c8-1792m.bin` | 16 516 224 B | `40a11e89acb161010ffbf0dd2b2567bda265b03c353d3a08330add44b3665686` |
+| `out/BOOT-dream2lte-0135-c8-1792m.img` | 16 810 000 B | `363a26ed963da8931ddce6d3f518bfa9aa435573fe2b7a0611f465024b5a66bb` |
+
+The image is 20 480 B larger than 0133 because the kernel grew; the BOOT
+partition is far larger, so this is expected. 0134 uses the proven
+`out/dream2lte-1792m.adt` and the unchanged 504-byte cmdline; 0135 uses the
+new ADT (gpu node verified with `adt_dump.py`) and a 515-byte cmdline
+(`... sweetfb_hz=30 ... dreamgpu=1`).
+
+Device order (BOOT `sda7` only, readback verify each time):
+
+1. `0134`: boot normally, open a few apps / springboard for >5 s, then read
+   the ring. Expect `SWEET FB: perf 300 frames ... us/frame ... MB/s` every
+   5 s while something animates. With `sweetfb_nowait` absent the number is
+   end-to-end present latency (includes the DECON wait); a second boot with
+   `sweetfb_nowait=1` in the cmdline measures the pure copy.
+2. `0135`: only if 0134 boots. Flash, boot with `dreamgpu=1`, read the ring
+   for `SWEET GPU: pd-g3d ...`, `power-on ack 0xf`, `GPU_ID 0x........`,
+   feature registers and `pd-g3d restored off`. `ioreg -l` should show the
+   `ExynosMaliGPU` service with `gpu-id`/`gpu-alive` if the read is sane.
+   If the boot hangs at the probe, the domain or a gate write is wrong; boot
+   the 0134 image (no `dreamgpu`) to recover.

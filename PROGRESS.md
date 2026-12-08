@@ -647,3 +647,10 @@ Remaining checks and work:
 gate `dreamgpu=1`), pmucal g3d_on + G3D gate opens, GPU_ID read at
 0x13900000, state restore; `/arm-io/gpu` ADT node in `mkadt_dreamlte.py`.
 Next: 0136 user client for command buffers.
+
+0134/0135 CI: first run failed on `absolutetime_to_nanoseconds` signature
+(fixed `74db59b`), second on the personality's `DREAMLTE` macro
+(fixed `3511fbc`), final run `48149875571` success. Images ready:
+`out/BOOT-dream2lte-0134-c8-1792m.img` (A5538FE1...) and
+`out/BOOT-dream2lte-0135-c8-1792m.img` (363A26ED...) with
+`out/dream2lte-1792m-gpu.adt`. Not flashed yet (phone not connected).
