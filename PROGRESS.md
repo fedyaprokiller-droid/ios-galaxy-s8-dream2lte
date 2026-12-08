@@ -555,3 +555,24 @@ Remaining checks and work:
   `E:\hakios\ios16-root.img` either (only MobileSlideShow/PhotosFileProvider).
   Files.app lives in Apple's system cryptex, which this port does not mount, so
   there is no source file to copy.
+
+## Update 2026-12-08: apps boot observed, UI-bug diagnostics (0131)
+
+- The boot after the `dirs_cleaner`/`ltop` restore was observed: SpringBoard
+  with animations and touch at about 5 FPS, 8 CPUs, 1792 MiB
+  (`dram-base=0x880000000`, `dram-size=0x70000000`), no alignment panic. The
+  user launched S8Games (2048), Filza, NewTerm and `neofetch` successfully.
+- The power button did not blank the panel; the keyboard's «123» key and
+  Settings → Основные → Дата и время did nothing. There is no crash record
+  for them in the 0129 ring (`logs/sweetlog-s8bugs.txt`).
+- 0130 (`DREAMLTE` honours display-off once `sweet_fb_swap_count != 0`) and
+  0131 (A5XELTE `/dev/null` tee, default off) were built by CI run
+  `48064295963` (macos-15-intel). `out/BOOT-dream2lte-0131-c8-1792m.img`
+  16 789 520 B, SHA-256
+  `b9f3e08f9ef973fb178b7b6fb086db57601c614641ae8bb8bd314b5568bae569`, was
+  flashed to `sda7` and the readback verified. Cmdline: the 0129 base plus
+  `sweetsample=Preferences,kbd,MobileSMS,NewTerm,SpringBoard,backboardd`,
+  `sweetscan=Preferences,kbd,MobileSMS,NewTerm` and
+  `sweetnull=Preferences,kbd,MobileSMS,NewTerm,SpringBoard,backboardd`.
+- Next: user tests power / Date & Time / «123», then the console ring is
+  pulled as `s8ui` and the `SMP` and `|name|` lines are inspected.

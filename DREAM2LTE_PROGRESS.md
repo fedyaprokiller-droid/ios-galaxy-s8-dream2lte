@@ -633,3 +633,67 @@ now excludes the two stock paths (a corrected scan reports 0 collisions) and
 install cannot recreate the panic. The stock Files.app is not restorable: it is
 absent from the pristine image too (it ships in Apple's system cryptex, which
 is not mounted here).
+
+## UI bugs: display-off, keyboard «123», Date & Time (2026-12-08)
+
+Three reports after 0129: the power button does not blank the panel, the
+system keyboard's «123» key does nothing, and Settings → Основные → Дата и
+время does not open. None of them is a crash: the 0129 console ring has no
+`CRASH` line for Preferences, kbd or SpringBoard. «123» taps arrive
+(`S8 TOUCH: down id=0 x=69..103 y=1832..1864`, no `edge` flag), and the
+keyboard resources are intact (`KBLayouts_iPhone.dat` byte-identical to the
+pristine image, `UI-Numbers = 123` in `Keyboard-default.plist`).
+
+Two kernel changes were prepared:
+
+- `xnu/patches/0130-dreamlte-display-power.patch` (commit `eb74d81`):
+  `a5fb_keep_on` was ignoring every display-off. Under `DREAMLTE` the
+  framebuffer now ignores display-off only while `sweet_fb_swap_count == 0`
+  (the datamigrator blank before the first frame) and honours it later
+  (`SWEET FB: early display-off ignored` / `late display-off honoured`).
+- `xnu/patches/0131-a5xelte-devnull-tee.patch` (commit `7cd4075`): extends the
+  0048 `/dev/null` stderr tee from `ARM64_BOARD_CONFIG_SWEET` to
+  `ARM64_BOARD_CONFIG_A5XELTE`; the A5XELTE default is off (`-`) unless
+  `sweetnull=` names processes. This is what makes the kbd/Preferences stderr
+  visible as `|name| text` lines in the kernel log.
+
+`tools/dreamlte/repack-boot.ps1` (commit `ed9360a`) repacks a BOOT image on
+Windows without WSL, reusing the already-built shim loader; it reproduces the
+0129 payload and BOOT hashes byte-identically. `tools/dreamlte/flash-boot.ps1`
+(commit `f869953`) writes `by-name/BOOT` from TWRP and verifies the SHA-256
+readback; it was tested by rewriting 0129.
+
+Kernel build: workflow_dispatch run `48064295963` (macos-15-intel,
+`main` = `f869953`) succeeded in ~13 min. Every `macos-15` (arm64) run before
+it was cancelled while still queued with “The job was not acquired by Runner
+of type hosted”; queue times for macos-13 were over 30 min. `macos-15-intel`
+has started in ~4 s on all three recent successes.
+
+| file | flash chunk | size | SHA-256 |
+| --- | --- | --- | --- |
+| `out/ci-xnu-48064295963/kernel.development.a5xelte` | - | 17 072 368 B | `f12648d430681f573ded259497f9ecc89c18a433ca0b2547608f2270d64bae60` |
+| `out/BOOT-dream2lte-0131-c8-1792m.bin` | - | 16 495 920 B | `37bb468524839dfdbdd54c791b67ec5692320d9efdbe93d7a9ab90c5345ce74d` |
+| `out/BOOT-dream2lte-0131-c8-1792m.img` | `sda7` | 16 789 520 B | `b9f3e08f9ef973fb178b7b6fb086db57601c614641ae8bb8bd314b5568bae569` |
+
+The kernel contains both new `SWEET FB: ... display-off ...` strings and the
+`|%s| %.*s%s` tee format (0 occurrences in the 0129 kernel), so 0130 and 0131
+are compiled in. `.lse.txt` is unchanged from 0129 (`1 <K256>`), and the
+kernel hash matches the artifact `SHA256SUMS`.
+
+The BOOT was written to `by-name/BOOT` (`sda7`) from TWRP and the 16 793 600
+byte readback matched `b9f3e08f...bae569`. The payload cmdline is the exact
+0129 base (324 B, `cpus=8`, `dram-base=0x880000000`, `dram-size=0x70000000`,
+`vm_compression_limit=1048576`, `sweetfb_hz=30`) plus 180 B of diagnostics
+(504 B total, field limit 607):
+
+```
+sweetsample=Preferences,kbd,MobileSMS,NewTerm,SpringBoard,backboardd
+sweetscan=Preferences,kbd,MobileSMS,NewTerm
+sweetnull=Preferences,kbd,MobileSMS,NewTerm,SpringBoard,backboardd
+```
+
+Next: boot it, press power twice, open Date & Time and the «123» keyboard and
+leave each broken state ≥5 min, then return to TWRP and pull the ring with
+`tools/dreamlte/pull-sweetlog.ps1 -Name s8ui`; symbolicate `SMP` lines with
+`tools/dreamlte/symbolicate-smp.sh` and read the `|Preferences|`, `|MobileSMS|`
+and `|kbd|` lines.
