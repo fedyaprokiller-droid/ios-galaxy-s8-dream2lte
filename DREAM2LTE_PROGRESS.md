@@ -1029,7 +1029,7 @@ expose MMIO through a validated offset range.
 the 0134 code: `absolutetime_to_nanoseconds()` is `void f(uint64_t, uint64_t *)`
 in xnu-8796, not a returning function. Fixed in `74db59b` (run `48146503794`
 succeeded) and the docs/0135 personality then needed one more change: the
-`KernelConfigTables.cpp` gpu block must not test `DREAMTLETE` (a header-only
+`KernelConfigTables.cpp` gpu block must not test `DREAMLTE` (a header-only
 define this file never includes; the compiler only passes
 `ARM64_BOARD_CONFIG_A5XELTE`), or the personality is compiled out. Final run
 `48149875571` (head `3511fbc`, `macos-15-intel`) succeeded; the kernel contains
