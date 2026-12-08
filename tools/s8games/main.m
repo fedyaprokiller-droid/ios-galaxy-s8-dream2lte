@@ -148,10 +148,10 @@ static UIButton *MakeButton(NSString *title, UIColor *bg, id target, SEL action)
 	if (g.direction == UISwipeGestureRecognizerDirectionRight) dir = 1;
 	else if (g.direction == UISwipeGestureRecognizerDirectionUp) dir = 2;
 	else if (g.direction == UISwipeGestureRecognizerDirectionDown) dir = 3;
-	[self move:dir];
+	[self slide:dir];
 }
 
-- (BOOL)move:(int)dir {
+- (BOOL)slide:(int)dir {
 	BOOL changed = NO;
 	for (int i = 0; i < 4; i++) {
 		NSMutableArray *vals = [NSMutableArray array];
