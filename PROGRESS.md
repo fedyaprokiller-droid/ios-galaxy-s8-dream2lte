@@ -615,3 +615,8 @@ Remaining checks and work:
   only a battery-flex reconnect booted. This matches a **warm-reset** failure
   (button reboot) versus a cold power-on. Next: cold-vs-warm test matrix, full
   panic line, and the ring of the successful boot for the `A5` audit.
+- Pulled that ring (`logs/sweetlog-s8ui132.txt`): 0 non-16K range
+  boundaries, 7/7 zone submaps `16k=1`, `kmem_large_ranges[4]/[5]` now
+  aligned, `misaligned entries=0`. 0132 is validated; the random panic is an
+  interior unaligned VA (or a different panic), so the panic photo/text is the
+  next required artifact to name the caller.

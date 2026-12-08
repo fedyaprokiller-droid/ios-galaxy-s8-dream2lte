@@ -833,3 +833,27 @@ does not. The next step is therefore to separate the two cases: cold boot
 (full power-off, wait, power-on) versus warm reboot, capture the full panic
 line (`panic(...)`, `pmap`, `v`, `mem_sz`, caller/bt), and pull the ring of the
 successful battery-reconnect boot to read the `A5 zone`/`A5 kmem` audit.
+
+**0132 audit from the working boot (2026-12-08).** Pulled
+`logs/sweetlog-s8ui132.txt` (4 822 lines, flush #81) from the successful
+battery-reconnect boot. The alignment work is confirmed:
+
+- every early range start/end on lines 7–30 is a 16K multiple (0 offenders);
+- all 7 zone submaps print `16k=1` (`A5 zone: VM/RO/GEN0..3/DATA`), 0 print
+  `16k=0`;
+- `kmem_large_ranges[4]` = `0xfffffffb6faf8000` and `[5]` =
+  `0xfffffffaa6798000`, both 16K aligned (0131 had non-aligned
+  `…7c9e39800` / `…70cc1e800`);
+- `A5 zone sizes: PAGE_SHIFT=14 PAGE_SIZE=0x4000`, and
+  `A5 kmem: misaligned entries=0`.
+
+So 0132 does align `zone_init`/`kmem_init` on a real boot. The remaining
+probabilistic panic is therefore *not* a range-start misalignment: the two
+user-reported addresses have non-page low bits (`0x3cb`, `0x8a9`) and sit
+inside, not at the start of, the zone / `kmem_ptr` maps, i.e. an interior VA
+handed to `pmap_enter` by the faulting caller. Note the `A5 kmem` audit runs in
+`kmem_range_init` before the per-subsystem `kmem_suballoc`s exist, so the `A5
+zone` lines cover the zone submaps but a later-rank audit is still needed for
+the kmem submaps. The blocking artifact for the next step is the panic text
+(`pmap` pointer, `v`, `mem_sz`, `@pmap.c:…`, and the backtrace), i.e. the
+photo the user is preparing.
