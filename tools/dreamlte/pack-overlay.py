@@ -32,12 +32,26 @@ WANT_FILES = (
 )
 SKIP_PARTS = ('/man/', '/include/', '/doc/')
 
+# Stock files whose path also exists in the Procursus bootstrap but whose
+# identity the kernel checks at boot. Extracting these over the iOS root panics
+# the boot task ("code signing identity mismatch ... dirs_cleaner,
+# /usr/libexec/dirs_cleaner"). /usr/bin/ltop is harmless but equally stock.
+EXCLUDE = {
+    './usr/libexec/dirs_cleaner',
+    './usr/bin/ltop',
+}
+
 added = 0
 skipped = 0
+excluded = 0
 with tarfile.open(src, 'r') as tin, tarfile.open(dst, 'w') as tout:
     for m in tin:
         name = m.name
         if name in ('.', './'):
+            continue
+        if name in EXCLUDE:
+            excluded += 1
+            print('excluded stock file %s' % name)
             continue
         if not (name.startswith(WANT_DIRS) or name in WANT_FILES or
                 any(name.startswith(p) for p in WANT_FILES if p.endswith('/'))):
@@ -55,4 +69,4 @@ with tarfile.open(src, 'r') as tin, tarfile.open(dst, 'w') as tout:
             tout.addfile(m)
         added += 1
 
-print('packed %d members (%d skipped) into %s' % (added, skipped, dst))
+print('packed %d members (%d skipped, %d excluded) into %s' % (added, skipped, excluded, dst))

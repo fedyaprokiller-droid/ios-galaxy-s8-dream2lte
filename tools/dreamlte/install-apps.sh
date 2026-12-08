@@ -27,6 +27,13 @@ fail() { echo "APPS: $*"; exit 1; }
 [ -f "$BS" ] || fail "no bootstrap at $BS"
 [ -d /work/apps ] || fail "no apps directory"
 
+# The stock files at these paths are code-signed by Apple and checked at boot;
+# an overlay member here panics the boot task. pack-overlay.py already drops
+# them, this guard catches a hand-made tar.
+if tar -tf "$BS" | sed 's#^\./##' | grep -qxE 'usr/(libexec/dirs_cleaner|bin/ltop)'; then
+	fail "$BS would overwrite a stock system binary (dirs_cleaner/ltop)"
+fi
+
 # Settle the volume while it is unmounted. iOS may have left a journal (Linux
 # ignores it), and a failed earlier pass may have left orphaned blocks.
 round=0

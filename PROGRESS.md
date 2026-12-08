@@ -474,8 +474,9 @@ Apps stage, completed and flashed (`E:\hakios\s8apps-progress.txt`):
    chunks already matched, 72 differed and were pulled (2304 MiB), image now
    byte-identical to the phone (`E:\hakios\s8apps-sync.json`).
 2. Base manifest: 435 non-zero chunks (`E:\hakios\s8apps-base.json`).
-3. `install-apps.ps1` installed the 88 217 600-byte Procursus overlay
-   (SHA-256 `9EFB1D58...B168CE`), NewTerm 3.0b1, Filza 4.0.1 (app + helper +
+3. `install-apps.ps1` installed the 88 023 040-byte Procursus overlay
+   (SHA-256 `9019FA36...E5F1F2`, 1454 members; the first 88 217 600-byte build
+   had SHA-256 `9EFB1D58...B168CE`), NewTerm 3.0b1, Filza 4.0.1 (app + helper +
    launchd job), S8Games (IPA SHA-256 `86F84815...E67A`) and neofetch/gawk/
    libmpfr; `/var/jb/*` symlinks and `/var/Liy/xina` written; free space went
    from 3.6G to 3.5G; fsck clean before and after.
@@ -486,6 +487,33 @@ Apps stage, completed and flashed (`E:\hakios\s8apps-progress.txt`):
    (`[0, 22, 49, 122, 141, 146, 200, 214, 215, 227, 240, 255, 257, 272, 372,
    373, 374, 375, 376, 379, 380, 381, 382, 511]`, 768 MiB), flashed and
    SHA-256 verified on `/dev/block/sda28`, then rebooted into iOS.
+6. That boot panicked before SpringBoard:
+   `userspace panic: code signing identity mismatch for a boot-task
+   (dirs_cleaner, /usr/libexec/dirs_cleaner) observed=dirs_cleaner
+   expected=com.apple.dirs_cleaner`. The overlay had silently replaced two
+   stock binaries. A corrected collision scan (overlay member names are now
+   normalised by stripping a leading `./`; the earlier check normalised only
+   the pristine side and wrongly reported zero collisions) found exactly two:
+   `/usr/libexec/dirs_cleaner` and `/usr/bin/ltop`. Nothing in `/sbin`,
+   `/usr/sbin` or `/bin` was touched.
+7. `tools/dreamlte/restore-system.ps1` attached `E:\hakios\ios16-root.img`
+   read-only as `d1`, copied both originals back with `cp -a`, and verified
+   SHA-256 and mode on the target: `dirs_cleaner` 54 144 B, `0555`,
+   `F9EE81F822C5577CF013182D11CFD730C4E7C803B5945D91DCCC44661934E10F`;
+   `ltop` 69 216 B, `0755`,
+   `964570207F59C0ADBBF976949803AA803E4F1424760925C3AAD8FBCB52E166F2`.
+   `fsck.hfsplus` was clean before and after, and the alternate volume header
+   was synchronised from the primary again.
+8. `E:\hakios\s8apps-fix.json` is 437 non-zero chunks; 5 chunks changed versus
+   the flashed state — `[0, 215, 255, 257, 511]` (160 MiB) — they were flashed
+   to `sda28`, SHA-256 verified (`E:\hakios\s8apps-fix-progress.txt`) and the
+   phone rebooted into iOS.
+9. The pipeline can no longer repeat this: `pack-overlay.py` excludes both
+   stock paths (the regenerated `out\apps\overlay\procursus.tar` is
+   88 023 040 B, SHA-256 `9019FA36...E5F1F2`, 1454 members, and a corrected
+   scan against the pristine root reports 0 collisions), and `install-apps.sh`
+   refuses to extract a tar that still contains either path.
+   `tools/dreamlte/sync-alt-header.ps1` automates the header sync.
 
 Remaining checks and work:
 
@@ -514,10 +542,16 @@ Remaining checks and work:
   bytes, SHA-256 `86F84815675C889F7CDDD0FE87C86D3C90918B3F3F48E72D01BE3537D6B7E67A`,
   arm64, `minos 16.0`, only system frameworks. It is installed at
   `/Applications/S8Games.app` (binary 0755) but has not been launched.
-- The overlay tar and its zero-collision check against the pristine root are
-  done (`tools/dreamlte/pack-overlay.py`); extraction into the image succeeded
-  and `/var/jb`, `/bin/zsh`, `/usr/bin/awk` and `/var/Liy/xina` were verified
-  over a read-only HFS+ mount. Filza's helper daemon and NewTerm's zsh are
-  installed but untested on the device.
-- The 24 changed chunks were flashed and SHA-256 verified in TWRP; the boot
-  after this USERDATA write has not been observed yet.
+- The overlay tar's original "zero-collision" check was wrong (path prefixes)
+  and is superseded by the corrected scan in step 6 above; the only two
+  collisions were `dirs_cleaner` and `ltop`, both now restored. Extraction into
+  the image succeeded and `/var/jb`, `/bin/zsh`, `/usr/bin/awk` and
+  `/var/Liy/xina` were verified over a read-only HFS+ mount. Filza's helper
+  daemon and NewTerm's zsh are installed but untested on the device.
+- The 24 chunks of the apps stage plus the 5 chunks of the `dirs_cleaner`/
+  `ltop` fix were flashed and SHA-256 verified in TWRP; the boot after the fix
+  has not been observed yet.
+- The stock Files.app cannot be restored from this image: it does not exist in
+  `E:\hakios\ios16-root.img` either (only MobileSlideShow/PhotosFileProvider).
+  Files.app lives in Apple's system cryptex, which this port does not mount, so
+  there is no source file to copy.

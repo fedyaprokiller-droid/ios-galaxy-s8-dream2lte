@@ -585,9 +585,12 @@ listing IPAs and "System" unclipped.
 `E:\hakios\ios16-s8bench.img` from TWRP: 440 of 512 chunks already matched, 72
 were pulled (2304 MiB), 435 non-zero chunks in the base manifest.
 
-The offline helper install added the pruned Procursus toolset (88 217 600 B,
-SHA-256 `9EFB1D587FEF2604FC2B28D504CD232099378A922CA5FE0603BF6C6D0CB168CE`),
-NewTerm 3.0b1, Filza 4.0.1 (app, `/usr/libexec/filza`, launchd job), S8Games
+The offline helper install added the pruned Procursus toolset (88 023 040 B,
+SHA-256 `9019FA361F28304E811C40E03B80E0D5F514428EC9C26C213B4D777EEFE5F1F2`,
+1454 members; the first 88 217 600-byte build,
+`9EFB1D587FEF2604FC2B28D504CD232099378A922CA5FE0603BF6C6D0CB168CE`, was
+regenerated without the two stock files), NewTerm 3.0b1, Filza 4.0.1 (app,
+`/usr/libexec/filza`, launchd job), S8Games
 (IPA SHA-256 `86F84815675C889F7CDDD0FE87C86D3C90918B3F3F48E72D01BE3537D6B7E67A`)
 and neofetch+gawk+libmpfr; `/var/jb/{usr,bin,sbin,etc,Applications,Library}` and
 `/var/Liy/xina` were written and a read-only HFS+ mount plus `fsck.hfsplus -n`
@@ -598,3 +601,35 @@ were clean.
 synced base, were flashed to `sda28` and SHA-256 verified
 (`E:\hakios\s8apps-progress.txt`). Next: observe the boot and launch NewTerm
 (zsh via `/var/jb/bin/zsh`), neofetch, Filza and S8Games.
+
+## System-binary restore (2026-12-08)
+
+The first boot after the apps stage panicked in the boot-task check:
+`userspace panic: code signing identity mismatch for a boot-task
+(dirs_cleaner, /usr/libexec/dirs_cleaner) observed=dirs_cleaner
+expected=com.apple.dirs_cleaner`. The Procursus overlay had replaced two stock
+files. A corrected collision scan (overlay names normalised by stripping a
+leading `./`) found exactly these two:
+
+| path | pristine size | mode | SHA-256 |
+| --- | --- | --- | --- |
+| `/usr/libexec/dirs_cleaner` | 54 144 B | 0555 | `F9EE81F822C5577CF013182D11CFD730C4E7C803B5945D91DCCC44661934E10F` |
+| `/usr/bin/ltop` | 69 216 B | 0755 | `964570207F59C0ADBBF976949803AA803E4F1424760925C3AAD8FBCB52E166F2` |
+
+`tools/dreamlte/restore-system.ps1` mounted `E:\hakios\ios16-s8bench.img`
+read-write as `d0` and `E:\hakios\ios16-root.img` read-only as `d1` in the
+helper VM, verified the reference hashes, copied both files with `cp -a`,
+re-checked size/mode/hash on the target, and finished with a clean
+`fsck.hfsplus`. The alternate volume header was then synchronised from the
+primary.
+
+The new manifest (`E:\hakios\s8apps-fix.json`, 437 non-zero chunks) differed
+from the flashed state in 5 chunks: `[0, 215, 255, 257, 511]` (160 MiB). They
+were flashed to `sda28` from TWRP and SHA-256 verified
+(`E:\hakios\s8apps-fix-progress.txt`), then the phone was rebooted into iOS.
+`tools/dreamlte/sync-alt-header.ps1` automates the header sync. `pack-overlay.py`
+now excludes the two stock paths (a corrected scan reports 0 collisions) and
+`install-apps.sh` refuses an overlay tar that still contains them, so a repeat
+install cannot recreate the panic. The stock Files.app is not restorable: it is
+absent from the pristine image too (it ships in Apple's system cryptex, which
+is not mounted here).
