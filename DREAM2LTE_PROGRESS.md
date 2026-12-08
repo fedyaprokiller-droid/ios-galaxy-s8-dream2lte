@@ -739,9 +739,12 @@ short tap whose lift drifts to the panel edge, so UIKit sees a drag, not a tap:
 A clean tap on the same keyboard (`down 114,1751` -> `up 116,1743`) is only
 8 px apart and works. The ST FTS driver's `s8fts_report` ignores the leave
 event's own coordinates and reports the *last stored* motion point, which here
-is a firmware edge clamp. A candidate fix (0133) is to anchor short taps to
-the down coordinate: on `MULTI_TOUCH_LEAVE`, if the press was shorter than
-~250 ms, resend the down point once and lift there.
+is a firmware edge clamp. The planned fix,
+`xnu/patches/0133-dreamlte-touch-edge-motion-filter.patch` (prepared and
+`git apply --check`-validated locally, not built yet), drops a motion sample
+when it jumps more than ~4 mm from the last accepted point straight onto a
+hard panel edge, so the tap never turns into a drag; it logs
+`S8 TOUCH: drop edge motion`.
 
 S8Games snake: `-step` read `snake.lastObject` as the head while `-drawRect`
 and the new head insertion both treat index 0 as the head. `newGame` also built
@@ -785,3 +788,28 @@ started the previous successful run in seconds), repack BOOT with
 `-AdtShift 0` and the exact 504-byte cmdline, flash only `sda7`, then power-cycle
 ten times and read `A5 zone sizes`, `A5 zone:` and `A5 kmem:` from the ring.
 Then build 0133 (tap anchor + optional locationd workaround).
+
+**Built and flashed (2026-12-08).** `xnu` run `48120517603`
+(`macos-15-intel`) succeeded. The kernel has the new strings
+(`A5 zone sizes`, `A5 zone:`, `A5 kmem: MISALIGNED`, `misaligned entries=`),
+`.lse.txt` is unchanged (`1 <K256>`), and the hash matches `SHA256SUMS`.
+BOOT repacked with `-AdtShift 0` and the byte-identical 504-byte cmdline
+(`out/cmdline-0131.txt`); the payload cmdline reads back `len 504 match True`.
+Written to `sda7` from TWRP with a byte-for-byte readback match.
+
+| file | size | SHA-256 |
+| --- | --- | --- |
+| `out/ci-xnu-48120517603/kernel.development.a5xelte` | 17 072 392 B | `0ee51b05c04365804f8b7a8da79c712ce83bc86e21e928481576ca8927e1ab0e` |
+| `out/BOOT-dream2lte-0132-c8-1792m.bin` | 16 495 952 B | `961011b56b3c0798dcb6d1194913e9f688187f4bff13c4dd6c92cbfe4f8c1024` |
+| `out/BOOT-dream2lte-0132-c8-1792m.img` | 16 789 520 B | `59f73c6977ab2320a6b3d7cde3b747dc4566488734b00a91bb6aaeabd713503b` |
+
+`S8Games` was rebuilt by `build-s8games` run `48120498468` (snake fix):
+`out/apps/s8games-ci/S8Games.ipa` 37 830 B, SHA-256
+`583ade7c5669121744105342415fd175c34f525f854602bf7b37eb77cd947e09`
+(not installed yet).
+
+Next on device: power-cycle ten times and confirm boot/no panic, then pull the
+ring (`tools/dreamlte/pull-sweetlog.ps1 -Name s8ui132`) and read the `A5`
+lines. `xnu/patches/0133-dreamlte-touch-edge-motion-filter.patch` (edge-motion
+drop, `git apply --check`-clean) is the touch fix for the «123» key; it is not
+built or flashed yet.

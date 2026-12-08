@@ -1,0 +1,44 @@
+diff --git a/bsd/dev/a5xelte_touch.c b/bsd/dev/a5xelte_touch.c
+--- a/bsd/dev/a5xelte_touch.c
++++ b/bsd/dev/a5xelte_touch.c
+@@ -795,20 +795,40 @@
+ 		y = y * 1920 / 2960;
+ 	} else {
+ 		/* iPhone X 1125x2436 is shown centered on the panel. */
+ 		int px = (int)x - (1440 - 1125) / 2;
+ 		int py = (int)y - (2960 - 2436) / 2;
+ 		px = px < 0 ? 0 : (px > 1124 ? 1124 : px);
+ 		py = py < 0 ? 0 : (py > 2435 ? 2435 : py);
+ 		x = (unsigned)(px + (1440 - 1125) / 2) * 1080 / 1440;
+ 		y = (unsigned)(py + (2960 - 2436) / 2) * 1920 / 2960;
+ 	}
++	if (type == 5 && s8ts_down[tid]) {
++		int jdx = (int)x - (int)s8ts_x[tid];
++		int jdy = (int)y - (int)s8ts_y[tid];
++		int adx = jdx < 0 ? -jdx : jdx;
++		int ady = jdy < 0 ? -jdy : jdy;
++		bool at_edge = x == 0 || y == 0 || x >= 1079 || y >= 1919;
++
++		/*
++		 * SWEET: the FTS can emit one firmware-clamped sample on lift
++		 * (seen as "down 41,1590 / up 0,1709" on the "123" key).  A
++		 * single step of more than ~4 mm that lands on a hard edge is
++		 * noise, not the finger; drop it so a tap stays a tap instead
++		 * of being turned into a drag that UIKit cancels.
++		 */
++		if (at_edge && (adx > 64 || ady > 64)) {
++			printf("S8 TOUCH: drop edge motion id=%u %u,%u from %u,%u\n",
++			    tid, x, y, s8ts_x[tid], s8ts_y[tid]);
++			return;
++		}
++	}
+ 	if (!s8ts_down[tid]) {
+ 		printf("S8 TOUCH: down id=%u x=%u y=%u\n", tid, x, y);
+ 	}
+ 	s8ts_down[tid] = true;
+ 	s8ts_x[tid] = (uint16_t)x;
+ 	s8ts_y[tid] = (uint16_t)y;
+ 	if (tid < 5) {
+ 		sweet_hid_touch((int)tid, 1, (int)x, (int)y);
+ 	}
+ }

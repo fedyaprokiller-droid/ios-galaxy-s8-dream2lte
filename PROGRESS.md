@@ -591,15 +591,21 @@ Remaining checks and work:
   continuous SIGTRAP crash loop (`pc 0x226284894`, far `0x2335005a0`), the
   likely cause of the Date & Time hang (auto-timezone -> CoreLocation).
 - «123» is a tap/drag ambiguity: `down 41,1590` then `up 0,1709` (edge jump),
-  so UIKit cancels the tap. A clean tap on the same row is 8 px apart. Planned
-  fix 0133: anchor short taps to the down coordinate on lift.
+  so UIKit cancels the tap. A clean tap on the same row is 8 px apart.
+  0133 (prepared, `git apply --check`-clean): drop a single motion sample that
+  jumps >~4 mm straight onto a hard panel edge, so a tap is not read as a drag.
 - `xnu/patches/0132-dreamlte-zone-kmem-16k-align.patch`: forces every
   `zone_init`/`kmem_init` subrange and the `kmem_large_ranges` adjustments to
   16K, aligns the `kmem_range_init` claims with `PAGE_MASK`, and prints
   `A5 zone sizes`, `A5 zone: ... 16k=`, and `A5 kmem: MISALIGNED` so the next
   boot can confirm the boundary. Validated with `git apply --check`.
 - S8Games snake fixed locally (head = `firstObject`, reversed initial body,
-  timer in `NSRunLoopCommonModes`); rebuild pending.
-- Next: build 0132 on `macos-15-intel`, repack BOOT (`-AdtShift 0`, 504-byte
-  cmdline), flash only `sda7`, power-cycle ten times, pull the ring and check
-  the `A5` lines; then 0133 for the tap anchor and locationd.
+  timer in `NSRunLoopCommonModes`); CI `build-s8games` run `48120498468`
+  rebuilt it (`out/apps/s8games-ci/S8Games.ipa`, SHA-256 `583ADE7C…947E09`),
+  not installed yet.
+- 0132 built by `xnu` run `48120517603` (`macos-15-intel`); kernel
+  `0ee51b05…7e1ab0e` has the `A5 zone`/`A5 kmem` strings and unchanged LSE.
+  BOOT `out/BOOT-dream2lte-0132-c8-1792m.img` (`59F73C69…713503B`) repacked
+  with the byte-identical 504 B cmdline and flashed to `sda7` with a verified
+  readback. Next: ten power cycles, then pull the ring (`s8ui132`) and read the
+  `A5` lines. 0133 (edge-motion drop) is ready but not built.
