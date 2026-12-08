@@ -1064,3 +1064,46 @@ Device order (BOOT `sda7` only, readback verify each time):
    `ExynosMaliGPU` service with `gpu-id`/`gpu-alive` if the read is sane.
    If the boot hangs at the probe, the domain or a gate write is wrong; boot
    the 0134 image (no `dreamgpu`) to recover.
+
+
+**0134/0135 device results (2026-12-08).** Both images booted on the phone
+(c8/1792 MiB, kernel `48149875571`).
+
+0134 (`logs/sweetlog-134.txt`): normal SpringBoard run, ring line 3225
+`SWEET FB: perf 300 frames 4877 MB 15810 us/frame 1028 MB/s`. 300 x
+1440x2960 BGRA (~4877 MiB) in 4.74 s; 15.81 ms/frame is the 60 Hz vsync
+ceiling and the figure still includes the DECON frame-done wait, so this is
+end-to-end present latency, not pure copy bandwidth.
+
+0135 (`logs/sweetlog-135.txt`, lines 80-92): also booted, `asoftinstalld`
+logged `iOS is up (64 s after boot)`. Probe data:
+
+- `pd-g3d before: cfg 0x0000000f status 0xf` -- the domain was already ON at
+  kernel start (bootloader / PMU reset default), so the probe did not power
+  it on and took the `was already on` path.
+- `GPU_ID 0x60a00001` -- decode with the kbase new-format GPU_ID
+  (`mali_kbase_gpu_id.h`): arch_major 6 (Bifrost gen1), arch_minor 0,
+  arch_rev 0xA, product_major 0 -> `GPU_ID2_PRODUCT_TMIX` = **Mali-G71**.
+  The patch's `expect 0x0710xxxx` text is wrong: `0x07xx` is the old Midgard
+  product-id format; Bifrost uses the `arch_major.product_major` encoding,
+  so `0x60a00001` is a valid Mali-G71 ID and the read is real.
+- Feature regs (patch labels are shifted by one from 0x08 onward because it
+  did not know `GPU_CORE_FEATURES` sits at 0x08):
+  `L2_FEATURES 0x07130206`, `CORE_FEATURES 0x00000000`,
+  `TILER_FEATURES 0x00000809`, `MEM_FEATURES 0x00000301`,
+  `MMU_FEATURES 0x00002830` (VA 48 / PA 40 bits), `JS_PRESENT 0x00000007`
+  (3 job slots). `CORE_FEATURES` reading 0 is suspicious (shader cores were
+  never powered/reset); 0136 should soft-reset and re-read. AS_PRESENT
+  (0x18) was never read by 0135.
+- `pd-g3d was already on, left running` -- the probe left the domain
+  powered, so the whole session ran with G3D on; that is the chip warming
+  the user reported, not a new power-on by the patch.
+- After `identityservicesd` the ring shows the pre-existing
+  `CRASH locationd[255] sig 5` loop and SMP stack samples, no GPU fault and
+  no panic. The black screen is the known locationd/SpringBoard problem.
+
+Next stage (0136), still behind `dreamgpu=1`: (a) decode GPU_ID and log
+`Mali-G71`; (b) always drop `pd-g3d` after the probe even when it was
+already on (verify child `pd_isphq` is off first) so a probe boot does not
+bake the SoC; (c) add `ExynosMaliGPUUserClient` with validated MMIO
+read/write selectors and command-buffer mapping.

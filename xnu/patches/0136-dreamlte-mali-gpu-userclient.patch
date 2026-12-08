@@ -1,0 +1,624 @@
+diff --git a/iokit/Kernel/arm/SweetMaliGPU.cpp b/iokit/Kernel/arm/SweetMaliGPU.cpp
+--- a/iokit/Kernel/arm/SweetMaliGPU.cpp
++++ b/iokit/Kernel/arm/SweetMaliGPU.cpp
+@@ -1,32 +1,47 @@
+ /*
+- * ExynosMaliGPU, patch 0135: minimal Mali-G71 MP20 liveness probe.
++ * ExynosMaliGPU, patch 0136: Mali-G71 MP20 probe + user client.
+  *
+  * On the S8 (Exynos 8895) the GPU sits at 0x13900000, its clock/PLL
+  * controller CMU_G3D at 0x13800000, and the pd-g3d power switch in the
+  * PMU at 0x164840e0 (config) / 0x164840e4 (status).  The addresses and
+- * the power-on sequence come from Samsung's vendor DT
+- * (arch/arm64/boot/dts/exynos/exynos8895.dtsi, "mali@13900000") and
++ * the power-on sequence come from Samsung's vendor DT and from
+  * drivers/soc/samsung/cal-if/exynos8895/pmucal_local_exynos8895.h
+  * (pmucal_seq g3d_on[]), cross-checked against cmucal-sfr.c.
+  *
+- * The probe is gated behind dreamgpu=1.  Reading a powered-off or
+- * unclocked peripheral can stall the Exynos APB/AXI bus, so a normal
+- * boot must never touch these blocks; without the boot arg start()
+- * returns false and the nub stays unused.
++ * The whole driver is gated behind dreamgpu=1.  Reading a powered-off or
++ * unclocked peripheral can stall the Exynos APB/AXI bus, so a normal boot
++ * must never touch these blocks; without the boot arg start() returns
++ * false and the nub stays unused.
+  *
+- * What it does with dreamgpu=1: force the G3D clock gates open, run the
+- * documented pmucal g3d_on sequence, wait for the power switch ack,
+- * read GPU_ID and the feature registers, publish GPU_ID as a service
+- * property, then restore the initial power state (including the gate
+- * registers) so the rest of the boot is unaffected.
++ * With dreamgpu=1 start() powers the domain (if it is not already on),
++ * reads and decodes GPU_ID and the feature registers, then always drops
++ * pd-g3d again: the bootloader/PMU leaves the domain on, and iOS does not
++ * drive the GPU yet, so keeping it powered only heats the SoC.
++ *
++ * The user client is only reachable while the gate is on.  Selectors:
++ *   0 read32   in[0]=offset           -> out[0]=value   (domain must be on)
++ *   1 write32  in[0]=offset, in[1]=v                     (domain must be on)
++ *   2 powerOn                           -> out[0]=status
++ *   3 powerOff                          -> out[0]=status
++ *   4 mapCmd                            -> out[0]=user VA, out[1]=length
++ *   5 info                              -> out[0]=gpu_id, out[1]=cmd length,
++ *                                          out[2..3]=page 0 phys lo/hi
++ *   6 cmdPage  in[0]=page index         -> out[0..1]=phys lo/hi, out[2]=len
++ * Every register offset is range- and alignment-checked before use.
+  */
+ #include <pexpert/arm64/board_config.h>
+ 
+ #if defined(SWEET)
+ 
+ #include <IOKit/IOService.h>
++#include <IOKit/IOUserClient.h>
++#include <IOKit/IOKitKeys.h>
+ #include <IOKit/IOLib.h>
++#include <IOKit/IOLocks.h>
++#include <IOKit/IOMemoryDescriptor.h>
++#include <IOKit/IOBufferMemoryDescriptor.h>
+ #include <pexpert/pexpert.h>
++#include <sys/proc.h>
+ 
+ #if defined(DREAMLTE)
+ 
+@@ -51,6 +66,18 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define GATE_MANUAL             (1u << 20)
+ #define GATE_CG_VAL             (1u << 21)
+ 
++/* Mali GPU control block (panfrost_regs.h). */
++#define GPU_ID                  0x000
++#define GPU_L2_FEATURES         0x004
++#define GPU_CORE_FEATURES       0x008
++#define GPU_TILER_FEATURES      0x00C
++#define GPU_MEM_FEATURES        0x010
++#define GPU_MMU_FEATURES        0x014
++#define GPU_AS_PRESENT          0x018
++#define GPU_JS_PRESENT          0x01C
++
++#define MALI_CMD_BUF_SIZE       (64 * 1024)
++
+ /*
+  * G3D clock gates (cmucal-sfr.c, SFR_BLOCK(G3D, 0x13800000, 0x8000)):
+  * AGPU, AXI2APB, BUSIF_HPMG3D, LHM_AXI_P, LHS_AXI_G3DSFR, PMU_G3D,
+@@ -68,15 +95,223 @@ static const uint16_t g3d_gate_offs[] = {
+ 	__asm__ volatile("dsb sy" ::: "memory"); \
+ } while (0)
+ 
++/* GPU_ID2 product model: arch_major in [31:28], product_major in [19:16]. */
++#define GPU_ID2_MODEL_MASK      0xf00f0000u
++
++static const char *
++mali_model_name(uint32_t id)
++{
++	switch (id & GPU_ID2_MODEL_MASK) {
++	case 0x60000000u:
++		return "Mali-G71 (Bifrost gen1)";
++	case 0x60100000u:
++		return "Mali-G72";
++	default:
++		return "unknown Mali";
++	}
++}
++
+ class ExynosMaliGPU : public IOService {
+ 	OSDeclareDefaultStructors(ExynosMaliGPU);
+ 
+ public:
++	virtual bool init(OSDictionary *dictionary = NULL) APPLE_KEXT_OVERRIDE;
+ 	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++	virtual void free(void) APPLE_KEXT_OVERRIDE;
++
++	IOReturn setPower(bool on);
++	bool powered(void) const { return fPowered; }
++	uint32_t gpuID(void) const { return fGpuId; }
++	uint32_t g3dStatus(void);
++	IOReturn readReg32(uint32_t off, uint32_t *value);
++	IOReturn writeReg32(uint32_t off, uint32_t value);
++	IOBufferMemoryDescriptor *commandBuffer(void) const { return fCmdBuf; }
++	uint64_t commandBufferSize(void) const;
++	uint64_t commandBufferPagePhys(uint32_t page, uint32_t *length);
++
++private:
++	vm_offset_t fCmu;
++	vm_offset_t fPmu;
++	vm_offset_t fGpu;
++	IOLock *fLock;
++	uint32_t fCfgBase;
++	uint32_t fGateSave[G3D_GATE_COUNT];
++	uint32_t fGpuId;
++	bool fPowered;
++	IOBufferMemoryDescriptor *fCmdBuf;
+ };
+ 
+ OSDefineMetaClassAndStructors(ExynosMaliGPU, IOService);
+ 
++bool
++ExynosMaliGPU::init(OSDictionary *dictionary)
++{
++	if (!IOService::init(dictionary)) {
++		return false;
++	}
++	fCmu = 0;
++	fPmu = 0;
++	fGpu = 0;
++	fLock = NULL;
++	fCfgBase = 0;
++	fGpuId = 0;
++	fPowered = false;
++	fCmdBuf = NULL;
++	for (unsigned i = 0; i < (unsigned)G3D_GATE_COUNT; i++) {
++		fGateSave[i] = 0;
++	}
++	return true;
++}
++
++uint32_t
++ExynosMaliGPU::g3dStatus(void)
++{
++	if (fPmu == 0) {
++		return 0;
++	}
++	return REG_RD(fPmu, PMU_G3D_STATUS) & 0xf;
++}
++
++/*
++ * Power the G3D domain on or off.  On is idempotent: if the domain is
++ * already up the bootloader's clocks/gates are left untouched.  Off always
++ * runs the full reverse sequence and restores the captured gate registers,
++ * so repeated on/off cycles from the user client are safe.
++ */
++IOReturn
++ExynosMaliGPU::setPower(bool on)
++{
++	if (fCmu == 0 || fPmu == 0 || fLock == NULL) {
++		return kIOReturnNotReady;
++	}
++
++	IOLockLock(fLock);
++	IOReturn ret = kIOReturnSuccess;
++	uint32_t status = REG_RD(fPmu, PMU_G3D_STATUS) & 0xf;
++
++	if (on) {
++		if (status != 0xf) {
++			/* pmucal_seq g3d_on: PLL_G3D, then the embedded mux. */
++			REG_WR(fCmu, G3D_PLL_CON2, 0x30000003);
++			REG_WR(fCmu, G3D_PLL_CON0, REG_RD(fCmu, G3D_PLL_CON0) | (1u << 4));
++			REG_WR(fCmu, G3D_MUX_USER, REG_RD(fCmu, G3D_MUX_USER) | (1u << 4));
++			IODelay(10);
++
++			for (unsigned i = 0; i < (unsigned)G3D_GATE_COUNT; i++) {
++				uint32_t v = REG_RD(fCmu, g3d_gate_offs[i]);
++				REG_WR(fCmu, g3d_gate_offs[i], (v | GATE_MANUAL) & ~GATE_CG_VAL);
++			}
++
++			uint32_t cfg = REG_RD(fPmu, PMU_G3D_CONFIG);
++			REG_WR(fPmu, PMU_G3D_CONFIG, (cfg & ~0xfu) | 0xf);
++			int waited = 0;
++			for (; waited < 200; waited++) {
++				status = REG_RD(fPmu, PMU_G3D_STATUS) & 0xf;
++				if (status == 0xf) {
++					break;
++				}
++				IODelay(50);
++			}
++			if (status != 0xf) {
++				IOLog("SWEET GPU: power-on timeout, status 0x%x after %d us\n",
++				    status, waited * 50);
++				ret = kIOReturnTimeout;
++			}
++		}
++		fPowered = (status == 0xf);
++	} else {
++		REG_WR(fPmu, PMU_G3D_CONFIG, fCfgBase);
++		for (int i = 0; i < 200; i++) {
++			if ((REG_RD(fPmu, PMU_G3D_STATUS) & 0xf) == 0) {
++				break;
++			}
++			IODelay(50);
++		}
++		REG_WR(fCmu, G3D_MUX_USER, REG_RD(fCmu, G3D_MUX_USER) & ~(1u << 4));
++		REG_WR(fCmu, G3D_PLL_CON0, REG_RD(fCmu, G3D_PLL_CON0) & ~(1u << 4));
++		REG_WR(fCmu, G3D_PLL_CON2, 0);
++		for (unsigned i = 0; i < (unsigned)G3D_GATE_COUNT; i++) {
++			REG_WR(fCmu, g3d_gate_offs[i], fGateSave[i]);
++		}
++		fPowered = false;
++	}
++	IOLockUnlock(fLock);
++	return ret;
++}
++
++static inline bool
++mali_offset_ok(uint32_t off)
++{
++	return off < MALI_SIZE && (off & 3) == 0;
++}
++
++IOReturn
++ExynosMaliGPU::readReg32(uint32_t off, uint32_t *value)
++{
++	if (fGpu == 0 || value == NULL) {
++		return kIOReturnNotReady;
++	}
++	if (!mali_offset_ok(off)) {
++		return kIOReturnBadArgument;
++	}
++
++	IOLockLock(fLock);
++	if (!fPowered) {
++		IOLockUnlock(fLock);
++		return kIOReturnNotReady;
++	}
++	*value = REG_RD(fGpu, off);
++	IOLockUnlock(fLock);
++	return kIOReturnSuccess;
++}
++
++IOReturn
++ExynosMaliGPU::writeReg32(uint32_t off, uint32_t value)
++{
++	if (fGpu == 0) {
++		return kIOReturnNotReady;
++	}
++	if (!mali_offset_ok(off)) {
++		return kIOReturnBadArgument;
++	}
++
++	IOLockLock(fLock);
++	if (!fPowered) {
++		IOLockUnlock(fLock);
++		return kIOReturnNotReady;
++	}
++	REG_WR(fGpu, off, value);
++	IOLockUnlock(fLock);
++	return kIOReturnSuccess;
++}
++
++uint64_t
++ExynosMaliGPU::commandBufferSize(void) const
++{
++	return fCmdBuf != NULL ? (uint64_t)fCmdBuf->getLength() : 0;
++}
++
++uint64_t
++ExynosMaliGPU::commandBufferPagePhys(uint32_t page, uint32_t *length)
++{
++	if (length != NULL) {
++		*length = 0;
++	}
++	if (fCmdBuf == NULL) {
++		return 0;
++	}
++	uint64_t off = (uint64_t)page * (uint64_t)page_size;
++	if (off >= commandBufferSize()) {
++		return 0;
++	}
++	IOByteCount seg = 0;
++	addr64_t phys = fCmdBuf->getPhysicalSegment((IOByteCount)off, &seg);
++	if (length != NULL) {
++		*length = (uint32_t)seg;
++	}
++	return (uint64_t)phys;
++}
++
+ bool
+ ExynosMaliGPU::start(IOService *provider)
+ {
+@@ -90,90 +325,248 @@ ExynosMaliGPU::start(IOService *provider)
+ 		return false;
+ 	}
+ 
+-	vm_offset_t cmu = ml_io_map(G3D_CMU_PHYS, G3D_CMU_SIZE);
+-	vm_offset_t pmu = ml_io_map(PMU_PHYS, PMU_SIZE);
+-	vm_offset_t gpu = ml_io_map(MALI_PHYS, MALI_SIZE);
+-	IOLog("SWEET GPU: CMU_G3D/PMU/GPU mapped at 0x%llx/0x%llx/0x%llx\n",
+-	    (unsigned long long)cmu, (unsigned long long)pmu, (unsigned long long)gpu);
++	fLock = IOLockAlloc();
++	if (fLock == NULL) {
++		return false;
++	}
+ 
+-	uint32_t status = REG_RD(pmu, PMU_G3D_STATUS) & 0xf;
+-	uint32_t cfg = REG_RD(pmu, PMU_G3D_CONFIG);
+-	uint32_t gates[G3D_GATE_COUNT];
+-	IOLog("SWEET GPU: pd-g3d before: cfg 0x%08x status 0x%x\n", cfg, status);
++	fCmu = ml_io_map(G3D_CMU_PHYS, G3D_CMU_SIZE);
++	fPmu = ml_io_map(PMU_PHYS, PMU_SIZE);
++	fGpu = ml_io_map(MALI_PHYS, MALI_SIZE);
++	if (fCmu == 0 || fPmu == 0 || fGpu == 0) {
++		IOLog("SWEET GPU: mmio map failed (cmu 0x%llx pmu 0x%llx gpu 0x%llx)\n",
++		    (unsigned long long)fCmu, (unsigned long long)fPmu,
++		    (unsigned long long)fGpu);
++		return false;
++	}
++	IOLog("SWEET GPU: CMU_G3D/PMU/GPU mapped at 0x%llx/0x%llx/0x%llx\n",
++	    (unsigned long long)fCmu, (unsigned long long)fPmu,
++	    (unsigned long long)fGpu);
+ 
++	fCfgBase = REG_RD(fPmu, PMU_G3D_CONFIG) & ~0xfu;
++	uint32_t status = REG_RD(fPmu, PMU_G3D_STATUS) & 0xf;
++	IOLog("SWEET GPU: pd-g3d before: cfg 0x%08x status 0x%x\n",
++	    REG_RD(fPmu, PMU_G3D_CONFIG), status);
+ 	for (unsigned i = 0; i < (unsigned)G3D_GATE_COUNT; i++) {
+-		gates[i] = REG_RD(cmu, g3d_gate_offs[i]);
++		fGateSave[i] = REG_RD(fCmu, g3d_gate_offs[i]);
+ 	}
+ 
+-	bool wePowered = status != 0xf;
+-	if (wePowered) {
+-		/* pmucal_seq g3d_on: PLL_G3D, then the embedded mux. */
+-		REG_WR(cmu, G3D_PLL_CON2, 0x30000003);
+-		REG_WR(cmu, G3D_PLL_CON0, REG_RD(cmu, G3D_PLL_CON0) | (1u << 4));
+-		REG_WR(cmu, G3D_MUX_USER, REG_RD(cmu, G3D_MUX_USER) | (1u << 4));
+-		IODelay(10);
++	/* Shared command buffer the user client maps with selector 4. */
++	fCmdBuf = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
++	    kIODirectionInOut | kIOMemoryKernelUserShared, MALI_CMD_BUF_SIZE, page_size);
++	if (fCmdBuf == NULL) {
++		IOLog("SWEET GPU: command buffer allocation failed\n");
++	} else {
++		bzero(fCmdBuf->getBytesNoCopy(), MALI_CMD_BUF_SIZE);
++	}
+ 
+-		/* Force the G3D gates open (manual gating, clock on). */
+-		for (unsigned i = 0; i < (unsigned)G3D_GATE_COUNT; i++) {
+-			uint32_t v = REG_RD(cmu, g3d_gate_offs[i]);
+-			REG_WR(cmu, g3d_gate_offs[i], (v | GATE_MANUAL) & ~GATE_CG_VAL);
+-		}
++	IOReturn kr = setPower(true);
++	if (kr == kIOReturnSuccess && fPowered) {
++		uint32_t l2 = REG_RD(fGpu, GPU_L2_FEATURES);
++		uint32_t core = REG_RD(fGpu, GPU_CORE_FEATURES);
++		uint32_t tiler = REG_RD(fGpu, GPU_TILER_FEATURES);
++		uint32_t mem = REG_RD(fGpu, GPU_MEM_FEATURES);
++		uint32_t mmu = REG_RD(fGpu, GPU_MMU_FEATURES);
++		uint32_t asp = REG_RD(fGpu, GPU_AS_PRESENT);
++		uint32_t js = REG_RD(fGpu, GPU_JS_PRESENT);
++		fGpuId = REG_RD(fGpu, GPU_ID);
+ 
+-		REG_WR(pmu, PMU_G3D_CONFIG, (cfg & ~0xfu) | 0xf);
+-		int waited = 0;
+-		for (; waited < 200; waited++) {
+-			status = REG_RD(pmu, PMU_G3D_STATUS) & 0xf;
+-			if (status == 0xf) {
+-				break;
+-			}
+-			IODelay(50);
+-		}
+-		IOLog("SWEET GPU: pd-g3d power-on ack 0x%x after %d us\n",
+-		    status, waited * 50);
++		IOLog("SWEET GPU: GPU_ID 0x%08x = %s (arch %u.%u rev %u product %u)\n",
++		    fGpuId, mali_model_name(fGpuId),
++		    (fGpuId >> 28) & 0xf, (fGpuId >> 24) & 0xf,
++		    (fGpuId >> 20) & 0xf, (fGpuId >> 16) & 0xf);
++		IOLog("SWEET GPU: L2 0x%08x core 0x%08x tiler 0x%08x mem 0x%08x mmu 0x%08x as 0x%08x js 0x%08x\n",
++		    l2, core, tiler, mem, mmu, asp, js);
++		IOLog("SWEET GPU: MMU VA %u bits PA %u bits, %u job slots\n",
++		    mmu & 0xffu, (mmu >> 8) & 0xffu, (unsigned)__builtin_popcount(js));
++	} else {
++		IOLog("SWEET GPU: power-on failed 0x%x, GPU_ID not read\n", (unsigned)kr);
+ 	}
+-	/* Let the GPU core come out of reset before the first register read. */
+-	IODelay(1000);
+ 
+-	uint32_t gpu_id = REG_RD(gpu, 0x00);
+-	uint32_t l2 = REG_RD(gpu, 0x04);
+-	uint32_t tiler = REG_RD(gpu, 0x08);
+-	uint32_t mem = REG_RD(gpu, 0x0c);
+-	uint32_t mmu = REG_RD(gpu, 0x10);
+-	uint32_t as = REG_RD(gpu, 0x14);
+-	uint32_t js = REG_RD(gpu, 0x1c);
+-	IOLog("SWEET GPU: GPU_ID 0x%08x (expect 0x0710xxxx for Mali-G71)\n", gpu_id);
+-	IOLog("SWEET GPU: L2 0x%08x tiler 0x%08x mem 0x%08x mmu 0x%08x as 0x%08x js 0x%08x\n",
+-	    l2, tiler, mem, mmu, as, js);
++	/*
++	 * Always leave pd-g3d off.  It is already on at boot (bootloader/PMU
++	 * default) and this iOS tree has no GPU consumer, so an on domain only
++	 * burns power.  The user client (selectors 2/3) can power it again.
++	 */
++	setPower(false);
++	IOLog("SWEET GPU: pd-g3d left off, status 0x%x\n", g3dStatus());
++
++	bool alive = fGpuId != 0 && fGpuId != 0xffffffffu;
++	setProperty("gpu-id", (unsigned long long)fGpuId, 32);
++	setProperty("gpu-alive", alive);
++	setProperty(kIOUserClientClassKey, "ExynosMaliGPUUserClient");
++
++	registerService();
++	IOLog("SWEET GPU: probe complete (user client %s)\n",
++	    alive ? "ready" : "without id");
++	return true;
++}
+ 
+-	if (gpu_id != 0 && gpu_id != 0xffffffff) {
+-		setProperty("gpu-id", (unsigned long long)gpu_id, 32);
+-		setProperty("gpu-alive", true);
++void
++ExynosMaliGPU::free(void)
++{
++	OSSafeReleaseNULL(fCmdBuf);
++	if (fLock != NULL) {
++		IOLockFree(fLock);
++		fLock = NULL;
+ 	}
++	IOService::free();
++}
+ 
+-	if (wePowered) {
+-		/* Reverse order: power the domain off, then PLL/mux, then gates. */
+-		REG_WR(pmu, PMU_G3D_CONFIG, cfg & ~0xfu);
+-		for (int i = 0; i < 200; i++) {
+-			if ((REG_RD(pmu, PMU_G3D_STATUS) & 0xf) == 0) {
+-				break;
+-			}
+-			IODelay(50);
++enum {
++	kMaliSelectRead32 = 0,
++	kMaliSelectWrite32 = 1,
++	kMaliSelectPowerOn = 2,
++	kMaliSelectPowerOff = 3,
++	kMaliSelectMapCmd = 4,
++	kMaliSelectInfo = 5,
++	kMaliSelectCmdPage = 6,
++};
++
++class ExynosMaliGPUUserClient : public IOUserClient {
++	OSDeclareDefaultStructors(ExynosMaliGPUUserClient);
++
++public:
++	virtual bool initWithTask(task_t owningTask, void *securityID,
++	    UInt32 type) APPLE_KEXT_OVERRIDE;
++	virtual void free(void) APPLE_KEXT_OVERRIDE;
++	virtual IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
++	virtual IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++	    IOExternalMethodDispatch *dispatch, OSObject *target,
++	    void *reference) APPLE_KEXT_OVERRIDE;
++
++private:
++	ExynosMaliGPU *gpu(void) const { return OSDynamicCast(ExynosMaliGPU, getProvider()); }
++
++	task_t fTask;
++	IOMemoryMap *fCmdMap;
++};
++
++OSDefineMetaClassAndStructors(ExynosMaliGPUUserClient, IOUserClient);
++
++bool
++ExynosMaliGPUUserClient::initWithTask(task_t owningTask, void *securityID, UInt32 type)
++{
++	if (!IOUserClient::initWithTask(owningTask, securityID, type)) {
++		return false;
++	}
++	fTask = owningTask;
++	fCmdMap = NULL;
++	return true;
++}
++
++void
++ExynosMaliGPUUserClient::free(void)
++{
++	OSSafeReleaseNULL(fCmdMap);
++	IOUserClient::free();
++}
++
++IOReturn
++ExynosMaliGPUUserClient::clientClose(void)
++{
++	ExynosMaliGPU *g = gpu();
++	if (g != NULL) {
++		/* A crashed bench tool must not leave the GPU domain powered. */
++		g->setPower(false);
++	}
++	OSSafeReleaseNULL(fCmdMap);
++	terminate();
++	return kIOReturnSuccess;
++}
++
++IOReturn
++ExynosMaliGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++    __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target,
++    __unused void *reference)
++{
++	ExynosMaliGPU *g = gpu();
++	if (g == NULL) {
++		return kIOReturnNotReady;
++	}
++
++	switch (selector) {
++	case kMaliSelectRead32: {
++		if (args->scalarInputCount < 1 || args->scalarOutputCount < 1) {
++			return kIOReturnBadArgument;
+ 		}
+-		REG_WR(cmu, G3D_MUX_USER, REG_RD(cmu, G3D_MUX_USER) & ~(1u << 4));
+-		REG_WR(cmu, G3D_PLL_CON0, REG_RD(cmu, G3D_PLL_CON0) & ~(1u << 4));
+-		REG_WR(cmu, G3D_PLL_CON2, 0);
+-		for (unsigned i = 0; i < (unsigned)G3D_GATE_COUNT; i++) {
+-			REG_WR(cmu, g3d_gate_offs[i], gates[i]);
++		uint32_t value = 0;
++		IOReturn ret = g->readReg32((uint32_t)args->scalarInput[0], &value);
++		if (ret == kIOReturnSuccess) {
++			args->scalarOutput[0] = value;
+ 		}
+-		IOLog("SWEET GPU: pd-g3d restored off, status 0x%x\n",
+-		    REG_RD(pmu, PMU_G3D_STATUS) & 0xf);
+-	} else {
+-		IOLog("SWEET GPU: pd-g3d was already on, left running\n");
++		return ret;
++	}
++	case kMaliSelectWrite32:
++		if (args->scalarInputCount < 2) {
++			return kIOReturnBadArgument;
++		}
++		return g->writeReg32((uint32_t)args->scalarInput[0],
++		    (uint32_t)args->scalarInput[1]);
++	case kMaliSelectPowerOn: {
++		IOReturn ret = g->setPower(true);
++		if (args->scalarOutputCount >= 1) {
++			args->scalarOutput[0] = g->g3dStatus();
++		}
++		return ret;
++	}
++	case kMaliSelectPowerOff: {
++		IOReturn ret = g->setPower(false);
++		if (args->scalarOutputCount >= 1) {
++			args->scalarOutput[0] = g->g3dStatus();
++		}
++		return ret;
++	}
++	case kMaliSelectMapCmd: {
++		IOBufferMemoryDescriptor *buf = g->commandBuffer();
++		if (buf == NULL) {
++			return kIOReturnNotReady;
++		}
++		if (fCmdMap == NULL) {
++			fCmdMap = buf->createMappingInTask(fTask, 0,
++			    kIOMapAnywhere | kIOMapDefaultCache);
++		}
++		if (fCmdMap == NULL) {
++			return kIOReturnNoMemory;
++		}
++		if (args->scalarOutputCount >= 1) {
++			args->scalarOutput[0] = fCmdMap->getAddress();
++		}
++		if (args->scalarOutputCount >= 2) {
++			args->scalarOutput[1] = fCmdMap->getLength();
++		}
++		return kIOReturnSuccess;
++	}
++	case kMaliSelectInfo: {
++		if (args->scalarOutputCount < 4) {
++			return kIOReturnBadArgument;
++		}
++		uint32_t len = 0;
++		uint64_t phys = g->commandBufferPagePhys(0, &len);
++		args->scalarOutput[0] = g->gpuID();
++		args->scalarOutput[1] = g->commandBufferSize();
++		args->scalarOutput[2] = phys & 0xffffffffu;
++		args->scalarOutput[3] = phys >> 32;
++		return kIOReturnSuccess;
++	}
++	case kMaliSelectCmdPage: {
++		if (args->scalarInputCount < 1 || args->scalarOutputCount < 3) {
++			return kIOReturnBadArgument;
++		}
++		uint32_t len = 0;
++		uint64_t phys = g->commandBufferPagePhys((uint32_t)args->scalarInput[0], &len);
++		if (phys == 0 && len == 0) {
++			return kIOReturnBadArgument;
++		}
++		args->scalarOutput[0] = phys & 0xffffffffu;
++		args->scalarOutput[1] = phys >> 32;
++		args->scalarOutput[2] = len;
++		return kIOReturnSuccess;
++	}
++	default:
++		IOLog("SWEET GPU: user client unknown selector %u\n", selector);
++		return kIOReturnUnsupported;
+ 	}
+-
+-	registerService();
+-	IOLog("SWEET GPU: probe complete\n");
+-	return true;
+ }
+ 
+ #endif  /* DREAMLTE */
