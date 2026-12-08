@@ -1,4 +1,4 @@
-diff --git iokit/Kernel/arm/SweetFramebuffer.cpp iokit/Kernel/arm/SweetFramebuffer.cpp
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -87,6 +87,8 @@
@@ -112,7 +112,7 @@ diff --git iokit/Kernel/arm/SweetFramebuffer.cpp iokit/Kernel/arm/SweetFramebuff
  #endif
  
  
-@@ -509,12 +554,35 @@
+@@ -509,12 +554,37 @@
  		}
  		if (src != 0 && bpe == 4) {
  			for (int32_t y = 0; y < h; y++) {
@@ -132,7 +132,9 @@ diff --git iokit/Kernel/arm/SweetFramebuffer.cpp iokit/Kernel/arm/SweetFramebuff
  		s->release();
 +	}
 +	if (copied != 0) {
-+		uint64_t dt = absolutetime_to_nanoseconds(mach_absolute_time() - copyStart);
++		uint64_t dt = 0;
++
++		absolutetime_to_nanoseconds(mach_absolute_time() - copyStart, &dt);
 +
 +		sweet_fb_win_frames++;
 +		sweet_fb_win_bytes += copied;
