@@ -1329,3 +1329,43 @@ order on the runner is lexical, so 0138 follows 0129.
 Next: pull `logs/sweetlog-138.txt` and read `A5 PMAP: interior 4K ... caller=`
 plus the deferred 0137 `SWEET FB: rec` / `swaps mask` lines. Only then decide on
 centering 1125x2436 or dropping `sweetfb_noconsole`.
+
+### 0138 ring: black screen is the ADT canvas, not pmap (2026-12-09)
+
+`sweetlog-138` (13 771 lines, flush #23) has **no panic** and no
+`A5 PMAP: interior 4K` line: the 0138 pmap change is compiled in but the
+interior mapping did not occur in this boot. The kernel reaches SpringBoard.
+
+The display never presents:
+
+- `SWEET FB: AppleCLCD 1440x2960 stride 5760 at 0xcc000000, default surface 1,
+  presented as 1440x2960`.
+- `backboardd` creates `1125x2436` BGRA (`bpr 4608`), a `1125x2436` 2-plane
+  `0x62336138` surface and a `1440x2960` 2-plane surface. It never creates the
+  SpringBoard icon surfaces and never sends `SwapEnd` (selector 5); only
+  `SwapBegin` (selector 4) is logged.
+- `|backboardd| IOServiceMatchingfailed for: AppleM2ScalerCSCDriver` repeats
+  for the whole log: the compositor wants a scaler to fit 1125x2436 onto the
+  1440x2960 panel.
+
+Log comparison pins the regression to the ADT, not to the Mali driver:
+
+| ring | canvas / ADT | backboardd surfaces | swaps |
+| --- | --- | --- | --- |
+| `sweetlog-boot3` (Dec 6) | 1440x2960 | 1440x2960 BGRA + icon surfaces | yes |
+| `sweetlog-134` | 1440x2960 | 1440x2960 BGRA + icon surfaces | yes |
+| `sweetlog-135/136/138` | 1125x2436 | 1125x2436 BGRA + 2-plane YUV | none |
+
+`out/dream2lte-1792m-gpu.adt` (introduced with the GPU nodes in 0135) carries
+`canvas-width <1125>` / `canvas-height <2436>`; the older
+`out/dream2lte-1792m.adt` has `0x5a0`/`0xb90` (1440x2960). The userland reads
+the canvas from the display node, so it renders 1125x2436 while the driver
+with `sweetfb_native=1` reports 1440x2960. The touch driver already implements
+both layouts (`s8fts_report`: native = full panel, otherwise 1125x2436
+centered with a 157/262 px border).
+
+Test: `out/BOOT-dream2lte-0138b-c8-1792m.img` (same 0138 kernel, payload
+cmdline without `sweetfb_native`, 498 B, SHA-256
+`0130e2949d8e57a81761ac8a0714c4191bdb9b28db6d81398a1eb5d95324fae7`), flashed
+to `sda7` and read back. This asks for the centered 1125x2436 mode; the ring
+`logs/sweetlog-138b.txt` will show whether `SwapEnd` returns.
