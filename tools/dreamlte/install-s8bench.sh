@@ -11,6 +11,8 @@
 #      WORK_IPA the .ipa to take it from (preferred: a zip keeps the Unix modes)
 #      CLI_SRC  a single executable to install into /usr/local/bin (optional)
 #      CLI_NAME its file name in /usr/local/bin
+#      IPA_COPY a raw .ipa to also place in /var/mobile/Documents/IPA_DIR
+#      IPA_DIR  destination directory name under Documents (default IPA)
 #      DISK     block device to edit (default /work/disk)
 #      RESET_PREFS  1 to delete the stuck Accessibility / text-size prefs
 set -eu
@@ -21,11 +23,13 @@ RESET_PREFS=${RESET_PREFS:-1}
 WORK_IPA=${WORK_IPA:-}
 CLI_SRC=${CLI_SRC:-}
 CLI_NAME=${CLI_NAME:-}
+IPA_COPY=${IPA_COPY:-}
+IPA_DIR=${IPA_DIR:-IPA}
 MNT=/ios
 
 [ -b "$DISK" ] || { echo "S8BENCH: $DISK is not a block device"; exit 2; }
-[ -n "$APPNAME" ] || [ -n "$CLI_SRC" ] || {
-	echo "S8BENCH: neither an app nor a CLI was staged"; exit 2; }
+[ -n "$APPNAME" ] || [ -n "$CLI_SRC" ] || [ -n "$IPA_COPY" ] || {
+	echo "S8BENCH: neither an app, a CLI nor an ipa copy was staged"; exit 2; }
 if [ -n "$APPNAME" ]; then
 if [ -n "$WORK_IPA" ]; then
 	[ -f "$WORK_IPA" ] || { echo "S8BENCH: no ipa at $WORK_IPA"; exit 2; }
@@ -134,6 +138,21 @@ if [ -n "$CLI_SRC" ]; then
 	chown 0:0 "$BIN"
 	chmod 755 "$BIN"
 	echo "S8BENCH: installed $BIN ($(stat -c '%s bytes' "$BIN" 2>/dev/null || echo installed))"
+fi
+
+# A raw .ipa kept on the device: S8Bench's Import tab lists Documents/IPA, and
+# a copy on the phone is the source for reinstalling a GPU test target without
+# a cable. mobile is uid/gid 501 on iOS.
+if [ -n "$IPA_COPY" ]; then
+	[ -f "$IPA_COPY" ] || { echo "S8BENCH: no staged ipa at $IPA_COPY"; exit 2; }
+	D=$MNT/private/var/mobile/Documents/$IPA_DIR
+	mkdir -p "$D"
+	B=$(basename "$IPA_COPY")
+	cp "$IPA_COPY" "$D/$B"
+	chown 501:501 "$D" "$D/$B"
+	chmod 755 "$D"
+	chmod 644 "$D/$B"
+	echo "S8BENCH: copied $B to ${D#"$MNT"} ($(stat -c '%s bytes' "$D/$B" 2>/dev/null || echo ok))"
 fi
 
 # The last respring died in write_pte_fast and may have left the text-size

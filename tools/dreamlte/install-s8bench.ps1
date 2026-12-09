@@ -17,6 +17,8 @@ param(
 	[string]$App = '',
 	[string]$AppName = '',
 	[string]$Cli = '',
+	[string]$IpaCopy = '',
+	[string]$IpaDir = 'IPA',
 	[string]$Helper = 'E:\ASoftware\installer\helper\out',
 	[string]$Qemu = 'E:\ASoftware\work\qemu\qemu-system-aarch64.exe',
 	[switch]$ResetPrefs = $true,
@@ -26,7 +28,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-if (-not $Ipa -and -not $App -and -not $Cli) { $Ipa = Join-Path $repo 'out\apps\S8Bench.ipa' }
+if (-not $Ipa -and -not $App -and -not $Cli -and -not $IpaCopy) { $Ipa = Join-Path $repo 'out\apps\S8Bench.ipa' }
 if ($Ipa) { $App = ''; if (-not $AppName) { $AppName = [IO.Path]::GetFileNameWithoutExtension($Ipa) + '.app' } }
 elseif ($App) { if (-not $AppName) { $AppName = Split-Path $App -Leaf } }
 else { $AppName = '' }
@@ -39,6 +41,8 @@ if ($Ipa) {
 	if (-not (Test-Path $Ipa)) { Fail "no ipa at $Ipa (build it with .github/workflows/build-s8bench.yml)" }
 } elseif ($App -and -not (Test-Path (Join-Path $App 'Info.plist'))) { Fail "$App has no Info.plist" }
 if ($Cli -and -not (Test-Path $Cli)) { Fail "no CLI binary at $Cli (build it with .github/workflows/build-gputool.yml)" }
+if ($IpaCopy -and -not (Test-Path $IpaCopy)) { Fail "no ipa to copy at $IpaCopy" }
+if ($IpaDir -and $IpaDir -notmatch '^[A-Za-z0-9 .-]+$') { Fail "ipa dir '$IpaDir' is not a simple name" }
 foreach ($t in @("$Helper\Image.gz", "$Helper\initrd.gz")) { if (-not (Test-Path $t)) { Fail "helper VM file missing: $t" } }
 if (-not (Test-Path $Qemu)) { Fail "qemu missing: $Qemu" }
 if (-not (Get-Command tar.exe -ErrorAction SilentlyContinue)) { Fail 'tar.exe not found (Windows 10 1803+ has it)' }
@@ -87,11 +91,16 @@ if ($Cli) {
 	Say "staging $cliName"
 	Copy-Item $Cli (Join-Path $job 'dreamgpu')
 }
+if ($IpaCopy) {
+	Say "staging ipa copy $(Split-Path $IpaCopy -Leaf)"
+	Copy-Item $IpaCopy (Join-Path $job 'ipa-copy.ipa')
+}
 $utf8 = New-Object System.Text.UTF8Encoding $false
 $vars = "DISK=/work/disk RESET_PREFS=$(if ($ResetPrefs) { 1 } else { 0 })"
 if ($AppName) { $vars = "APPNAME='$AppName' $vars" }
 if ($Ipa) { $vars += " WORK_IPA=/work/app.ipa" }
 if ($Cli) { $vars += " CLI_SRC=/work/dreamgpu CLI_NAME='$cliName'" }
+if ($IpaCopy) { $vars += " IPA_COPY=/work/ipa-copy.ipa IPA_DIR='$IpaDir'" }
 [IO.File]::WriteAllText((Join-Path $job 'run.sh'), "#!/bin/bash`nset -eu`n$vars bash /work/install-s8bench.sh`n", $utf8)
 [IO.File]::WriteAllText((Join-Path $job '.job\run'), "run.sh`n", $utf8)
 [IO.File]::WriteAllText((Join-Path $job '.job\disks'), "d0 disk`n", $utf8)

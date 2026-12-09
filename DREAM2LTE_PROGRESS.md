@@ -1225,3 +1225,47 @@ scaling or centering, and `a5fb_noconsole=1` is kept because it only sets
 Next: build the 0137 kernel, wrap the same 1792 MiB / `cpus=8` /
 `dreamgpu=1` image, flash `sda7`, let it run 3-5 min, pull the ring and
 read the `rec` lines; only then decide whether 1125x2436 needs centering.
+
+## USERDATA prepared: dreamgpu, Minecraft, prefs reset (2026-12-09)
+
+The phone was not on adb, so `E:\hakios\ios16-s8bench.img` was edited in
+place (no second copy: E: had 12.5 GiB free, C: 1.4 GiB, and the image is
+16 GiB). The image already matched the flashed `s8apps-fix` state, so a
+manifest diff is the flash plan. Recovery if the edit had failed is the
+usual TWRP chunk sync; nothing was written to the phone.
+
+Helper job (`tools\dreamlte\install-s8bench.ps1 -Image E:\hakios\ios16-s8bench.img
+-Ipa "C:\Users\New\Downloads\minecraft 1.1.5.ipa" -AppName minecraftpe.app
+-IpaCopy "C:\Users\New\Downloads\minecraft 1.1.5.ipa" -Cli out\apps\dreamgpu`):
+
+- `fsck.hfsplus` clean before and after the mount (1 round each), free
+  3.5G -> 3.3G.
+- `/Applications/minecraftpe.app` installed as a system app (107M, 4424
+  files, mode 755, root:wheel files, bundle root:admin), LaunchServices
+  csstores renamed `.stale` so lsd registers it on the next boot.
+- `/usr/local/bin/dreamgpu` (89 968 B, SHA-256
+  `d31b7667e5e75fd280a4eeceba8f4ffcde3ad17b23f0cea969656edcece56a72`,
+  root:wheel 0755).
+- `/private/var/mobile/Documents/IPA/minecraft 1.1.5.ipa` (57 476 511 B,
+  mobile 501:501, 0644) as the on-device import source.
+- `com.apple.Accessibility.plist` deleted; `com.apple.UIKit.plist` was
+  already absent (the job logs a reset only when the file exists).
+
+New image: `E:\hakios\ios16-s8bench.img`, 17 179 869 184 B, SHA-256
+`04e6f1bae131031f13c4a283fa895d01e14edb7efc2250d155a4a2a4b49e489f`.
+Manifest `E:\hakios\s8gpu-mc.json` (512 x 32 MiB, 441 with data); diff
+against `E:\hakios\s8apps-fix.json` -> `E:\hakios\s8gpu-mc-changed.json`:
+**13 chunks** `[0, 22, 215, 374, 375, 382, 383, 384, 385, 386, 387, 388,
+511]`, 416 MiB, all with data.
+
+Minecraft is a decrypted App Store ipa (`LC_ENCRYPTION_INFO_64` cryptid 0,
+`SC_Info` present). Whether it launches depends on signature/`cs` policy in
+this kernel, not on the GPU; a launch failure there is not a GPU result.
+
+Not flashed. Next, one TWRP session with user confirmation: flash
+`out\BOOT-dream2lte-0137-c8-1792m.img` to `sda7`, boot 3-5 min, pull
+`sweetlog-137`/`pmsg-137`; then flash the 13 chunks with
+`flash-chunks.ps1 -Image E:\hakios\ios16-s8bench.img -Manifest
+E:\hakios\s8gpu-mc-changed.json`, boot, and run `dreamgpu selftest` in
+NewTerm. Keep the two steps separate so a black screen can still be blamed
+on the kernel.
