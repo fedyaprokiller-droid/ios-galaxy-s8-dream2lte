@@ -1,0 +1,63 @@
+name: build-gputool
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "tools/gputool/**"
+      - ".github/workflows/build-gputool.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Same free Intel pool as the kernel and S8Bench jobs: clang
+    # cross-compiles the arm64 CLI, no arm64 runner needed.
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Build dreamgpu
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          xcrun -sdk iphoneos clang \
+            -arch arm64 \
+            -miphoneos-version-min=16.0 \
+            -O2 -g \
+            -Wall -Wextra \
+            -Wno-deprecated-declarations \
+            -Wno-unused-parameter \
+            -framework IOKit \
+            -framework CoreFoundation \
+            -o build/dreamgpu \
+            tools/gputool/main.c
+          file build/dreamgpu
+          otool -L build/dreamgpu
+
+      - name: Ad-hoc sign with entitlements
+        run: |
+          set -euo pipefail
+          codesign --force --sign - \
+            --entitlements tools/gputool/entitlements.plist \
+            build/dreamgpu
+          codesign --verify --strict --verbose=2 build/dreamgpu
+          codesign -d --entitlements :- build/dreamgpu
+          shasum -a 256 build/dreamgpu
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gputool
+          path: build/dreamgpu
+          if-no-files-found: error

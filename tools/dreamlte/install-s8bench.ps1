@@ -16,6 +16,7 @@ param(
 	[string]$Ipa = '',
 	[string]$App = '',
 	[string]$AppName = '',
+	[string]$Cli = '',
 	[string]$Helper = 'E:\ASoftware\installer\helper\out',
 	[string]$Qemu = 'E:\ASoftware\work\qemu\qemu-system-aarch64.exe',
 	[switch]$ResetPrefs = $true,
@@ -25,17 +26,19 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-if (-not $Ipa -and -not $App) { $Ipa = Join-Path $repo 'out\apps\S8Bench.ipa' }
+if (-not $Ipa -and -not $App -and -not $Cli) { $Ipa = Join-Path $repo 'out\apps\S8Bench.ipa' }
 if ($Ipa) { $App = ''; if (-not $AppName) { $AppName = [IO.Path]::GetFileNameWithoutExtension($Ipa) + '.app' } }
-else { if (-not $AppName) { $AppName = Split-Path $App -Leaf } }
-if ($AppName -notmatch '^[A-Za-z0-9 .-]+\.app$') { throw "app name '$AppName' is not a simple .app name" }
+elseif ($App) { if (-not $AppName) { $AppName = Split-Path $App -Leaf } }
+else { $AppName = '' }
+if ($AppName -and $AppName -notmatch '^[A-Za-z0-9 .-]+\.app$') { throw "app name '$AppName' is not a simple .app name" }
 
 function Fail([string]$m) { Write-Host "install-s8bench: $m" -ForegroundColor Red; exit 1 }
 function Say([string]$m) { Write-Host "install-s8bench: $m" }
 
 if ($Ipa) {
 	if (-not (Test-Path $Ipa)) { Fail "no ipa at $Ipa (build it with .github/workflows/build-s8bench.yml)" }
-} elseif (-not (Test-Path (Join-Path $App 'Info.plist'))) { Fail "$App has no Info.plist" }
+} elseif ($App -and -not (Test-Path (Join-Path $App 'Info.plist'))) { Fail "$App has no Info.plist" }
+if ($Cli -and -not (Test-Path $Cli)) { Fail "no CLI binary at $Cli (build it with .github/workflows/build-gputool.yml)" }
 foreach ($t in @("$Helper\Image.gz", "$Helper\initrd.gz")) { if (-not (Test-Path $t)) { Fail "helper VM file missing: $t" } }
 if (-not (Test-Path $Qemu)) { Fail "qemu missing: $Qemu" }
 if (-not (Get-Command tar.exe -ErrorAction SilentlyContinue)) { Fail 'tar.exe not found (Windows 10 1803+ has it)' }
@@ -72,15 +75,23 @@ $sh = ([IO.File]::ReadAllText($guest)) -replace "`r`n", "`n"
 if ($Ipa) {
 	Say "staging $(Split-Path $Ipa -Leaf)"
 	Copy-Item $Ipa (Join-Path $job 'app.ipa')
-} else {
+} elseif ($AppName) {
 	New-Item -ItemType Directory -Force (Join-Path $job 'app') | Out-Null
 	Say "staging $AppName"
 	robocopy $App (Join-Path $job "app\$AppName") /E /NFL /NDL /NJH /NJS /NP /R:2 /W:1 | Out-Null
 	if ($LASTEXITCODE -ge 8) { Fail "robocopy failed ($LASTEXITCODE) copying $App" }
 }
+$cliName = ''
+if ($Cli) {
+	$cliName = Split-Path $Cli -Leaf
+	Say "staging $cliName"
+	Copy-Item $Cli (Join-Path $job 'dreamgpu')
+}
 $utf8 = New-Object System.Text.UTF8Encoding $false
-$vars = "APPNAME='$AppName' RESET_PREFS=$(if ($ResetPrefs) { 1 } else { 0 }) DISK=/work/disk"
+$vars = "DISK=/work/disk RESET_PREFS=$(if ($ResetPrefs) { 1 } else { 0 })"
+if ($AppName) { $vars = "APPNAME='$AppName' $vars" }
 if ($Ipa) { $vars += " WORK_IPA=/work/app.ipa" }
+if ($Cli) { $vars += " CLI_SRC=/work/dreamgpu CLI_NAME='$cliName'" }
 [IO.File]::WriteAllText((Join-Path $job 'run.sh'), "#!/bin/bash`nset -eu`n$vars bash /work/install-s8bench.sh`n", $utf8)
 [IO.File]::WriteAllText((Join-Path $job '.job\run'), "run.sh`n", $utf8)
 [IO.File]::WriteAllText((Join-Path $job '.job\disks'), "d0 disk`n", $utf8)

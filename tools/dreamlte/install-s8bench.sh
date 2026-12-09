@@ -7,19 +7,26 @@
 # flashed to USERDATA. TWRP has no HFS+ driver, so the app and the reset
 # preferences are written offline here, then the image is flashed back.
 #
-# env: APPNAME  the .app to install (S8Bench.app)
+# env: APPNAME  the .app to install (S8Bench.app), or empty when only a CLI
 #      WORK_IPA the .ipa to take it from (preferred: a zip keeps the Unix modes)
+#      CLI_SRC  a single executable to install into /usr/local/bin (optional)
+#      CLI_NAME its file name in /usr/local/bin
 #      DISK     block device to edit (default /work/disk)
 #      RESET_PREFS  1 to delete the stuck Accessibility / text-size prefs
 set -eu
 
 DISK=${DISK:-/work/disk}
-APPNAME=${APPNAME:?APPNAME is not set}
+APPNAME=${APPNAME:-}
 RESET_PREFS=${RESET_PREFS:-1}
 WORK_IPA=${WORK_IPA:-}
+CLI_SRC=${CLI_SRC:-}
+CLI_NAME=${CLI_NAME:-}
 MNT=/ios
 
 [ -b "$DISK" ] || { echo "S8BENCH: $DISK is not a block device"; exit 2; }
+[ -n "$APPNAME" ] || [ -n "$CLI_SRC" ] || {
+	echo "S8BENCH: neither an app nor a CLI was staged"; exit 2; }
+if [ -n "$APPNAME" ]; then
 if [ -n "$WORK_IPA" ]; then
 	[ -f "$WORK_IPA" ] || { echo "S8BENCH: no ipa at $WORK_IPA"; exit 2; }
 	# A zip stores each entry's Unix mode in external_attr. Windows loses them
@@ -53,6 +60,11 @@ else
 	SRC=/work/app/$APPNAME
 fi
 [ -d "$SRC" ] || { echo "S8BENCH: no staged app at $SRC"; exit 2; }
+fi  # APPNAME
+if [ -n "$CLI_SRC" ]; then
+	[ -f "$CLI_SRC" ] || { echo "S8BENCH: no staged CLI at $CLI_SRC"; exit 2; }
+	[ -n "$CLI_NAME" ] || CLI_NAME=$(basename "$CLI_SRC")
+fi
 
 # Settle the volume while it is unmounted. iOS may have left a journal (Linux
 # ignores it), and a failed earlier pass may have left orphaned blocks; the
@@ -93,6 +105,7 @@ echo "S8BENCH: free before: $(df -h "$MNT" | tail -1 | awk '{print $4}')"
 
 # /Applications/S8Bench.app, as apply-apps.sh installs a system app: replace,
 # root:wheel files, bundle directory root:admin 0775.
+if [ -n "$APPNAME" ]; then
 APP=$MNT/Applications/$APPNAME
 if [ -e "$APP" ]; then
 	rm -rf "$APP"
@@ -109,6 +122,19 @@ find "$APP" -type f ! -perm -u+x -exec chmod 644 {} +
 chmod 755 "$APP/$(basename "$APPNAME" .app)"
 [ -f "$APP/Info.plist" ] || { echo "S8BENCH: the copy has no Info.plist"; exit 1; }
 echo "S8BENCH: installed $APP ($(du -sh "$APP" | awk '{print $1}'), $(find "$APP" -type f | wc -l) files)"
+fi  # APPNAME
+
+# A command-line tool goes to /usr/local/bin, which NewTerm's Procursus PATH
+# already searches.  The binary was ad-hoc signed on the build runner; copying
+# the bytes preserves the signature.
+if [ -n "$CLI_SRC" ]; then
+	mkdir -p "$MNT/usr/local/bin"
+	BIN=$MNT/usr/local/bin/$CLI_NAME
+	cp "$CLI_SRC" "$BIN"
+	chown 0:0 "$BIN"
+	chmod 755 "$BIN"
+	echo "S8BENCH: installed $BIN ($(stat -c '%s bytes' "$BIN" 2>/dev/null || echo installed))"
+fi
 
 # The last respring died in write_pte_fast and may have left the text-size
 # prefs half-written: cfprefsd then keeps a size SpringBoard cannot draw.
@@ -129,6 +155,7 @@ fi
 
 # LaunchServices keeps its database in a csstore; renaming it makes lsd
 # register everything again on the next boot, so the new app appears.
+if [ -n "$APPNAME" ]; then
 find "$MNT/private/var/mobile/Containers/Data/InternalDaemon" \
 	-maxdepth 5 -name 'com.apple.LaunchServices-*.csstore' 2>/dev/null | while read -r f; do
 	mv "$f" "$f.stale"
@@ -139,6 +166,7 @@ find "$MNT/private/var/mobile/Library/Caches" \
 	mv "$f" "$f.stale"
 	echo "S8BENCH: stale ${f#"$MNT"}"
 done
+fi  # APPNAME
 
 echo "S8BENCH: free after: $(df -h "$MNT" | tail -1 | awk '{print $4}')"
 cleanup
