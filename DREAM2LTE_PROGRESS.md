@@ -1388,7 +1388,7 @@ driver report 1440x2960 while the ADT canvas is 1125x2436.  The centred mode
 is the correct one and needs no scaler.
 
 `xnu/patches/0139-dreamlte-fb-center.patch` (commit `0f97c55`, SHA-256
-`0b0d4b1a64c8c91f66ac5018dfb7c3faf6ba54b567dd527d8248a853dc66a25d`): DREAMLTE always reports 1125x2436 and centres it (157/262 px), drops
+`56608867acae0986e33139aef5d7e4dbebaed06a3cde0a832fd466756ca6af77`): DREAMLTE always reports 1125x2436 and centres it (157/262 px), drops
 `sweetfb_native`; mutes the console unconditionally (drops
 `a5fb_noconsole`/`sweetfb_noconsole`); copies only single-plane `bpe==4`
 surfaces so the two-plane `0x62336138` YUV layers cannot overwrite the
