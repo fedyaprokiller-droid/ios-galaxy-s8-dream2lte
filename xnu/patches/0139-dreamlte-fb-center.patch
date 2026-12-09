@@ -1,0 +1,127 @@
+diff --git a/xnu/iokit/Kernel/arm/SweetFramebuffer.cpp b/xnu/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 3a38b56..074dbd2 100644
+--- a/xnu/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/xnu/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -30,9 +30,9 @@
+  * enabled it, through the port they registered (IOConnectSetNotificationPort).
+  *
+  * The panel memory itself is published as an IOSurface and returned as the
+- * default framebuffer surface. The kernel text console keeps drawing over
+- * the GUI by default: boot-arg sweetfb_noconsole=1 stops drawing it from
+- * the first swap on (it still reaches the persistent log; panics draw).
++ * default framebuffer surface. The kernel text console would keep drawing
++ * over the GUI, so the driver mutes it unconditionally at handoff (0139);
++ * every line still reaches the persistent ring and panics still draw.
+  */
+ #include "SweetSurface.h"
+ 
+@@ -80,8 +80,9 @@ enum {
+  * screens (UIKit: "No status bar visual provider for screen", the red
+  * rdar://45025538 bar for 360x800 points). The display is therefore
+  * presented as the iPhone X panel, 1125x2436 (375x812 points @3x), and the
+- * centered 1080x2400 part of it is shown on the 1080x2400 panel.
+- * Boot-arg sweetfb_native=1 presents the real panel size instead.
++ * centered 1080x2400 part of it is shown on the 1080x2400 panel.  The
++ * DREAMLTE (S8+) build always reports that logical size and centres it on
++ * the 1440x2960 panel (157 px sides, 262 px top and bottom).
+  */
+ #define SWEET_FB_LOGICAL_W              1125
+ #define SWEET_FB_LOGICAL_H              2436
+@@ -188,16 +189,22 @@ AppleCLCD::start(IOService *provider)
+ 		IOLog("SWEET FB: no boot framebuffer\n");
+ 		return false;
+ 	}
+-	int native = 0;
+-	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
+ 	fLogicalW = fWidth;
+ 	fLogicalH = fHeight;
+ #if defined(DREAMLTE)
+-	if (!native) {
+-		fLogicalW = SWEET_FB_LOGICAL_W;
+-		fLogicalH = SWEET_FB_LOGICAL_H;
+-	}
++	/*
++	 * 0139: the ADT canvas is the iPhone X 1125x2436, and CoreAnimation
++	 * renders exactly that canvas.  Always report the iPhone X panel and
++	 * centre it on the physical framebuffer.  The old sweetfb_native=1
++	 * escape hatch made the driver report the 1440x2960 panel while the
++	 * compositor built 1125x2436 layers; backboardd then waited forever
++	 * for the absent AppleM2ScalerCSCDriver and never reached SwapEnd.
++	 */
++	fLogicalW = SWEET_FB_LOGICAL_W;
++	fLogicalH = SWEET_FB_LOGICAL_H;
+ #elif !defined(ARM64_BOARD_CONFIG_A5XELTE)
++	int native = 0;
++	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
+ 	if (!native && fWidth <= SWEET_FB_LOGICAL_W && fHeight <= SWEET_FB_LOGICAL_H) {
+ 		fLogicalW = SWEET_FB_LOGICAL_W;
+ 		fLogicalH = SWEET_FB_LOGICAL_H;
+@@ -205,6 +212,10 @@ AppleCLCD::start(IOService *provider)
+ #endif
+ 	fOffX = (int32_t)(fLogicalW - fWidth) / 2;
+ 	fOffY = (int32_t)(fLogicalH - fHeight) / 2;
++#if defined(DREAMLTE)
++	IOLog("SWEET FB: canvas %ux%u centred at %d,%d on the %ux%u panel\n",
++	    fLogicalW, fLogicalH, -fOffX, -fOffY, fWidth, fHeight);
++#endif
+ 	fLock = IOLockAlloc();
+ 	fClients = OSArray::withCapacity(4);
+ 	fSurface = sweet_surface_create_physical(fPhys, fWidth, fHeight, fRowBytes, SWEET_FB_FORMAT_BGRA);
+@@ -236,16 +247,10 @@ AppleCLCD::start(IOService *provider)
+ 	 * drew into. Mute the console here, not on the first present: on the
+ 	 * S8 the first swap can arrive with an empty layer mask, and until
+ 	 * then every kprintf line is painted over the GUI. Panics still draw
+-	 * (serial_console.c checks panic_active()).
++	 * (serial_console.c checks panic_active()).  0139: unconditional;
++	 * the a5fb_noconsole / sweetfb_noconsole boot args are gone.
+ 	 */
+-	int quiet = 0;
+-	if (PE_parse_boot_argn("a5fb_noconsole", &quiet, sizeof(quiet)) && quiet) {
+-		sweet_console_muted = 1;
+-	}
+-	quiet = 0;
+-	if (PE_parse_boot_argn("sweetfb_noconsole", &quiet, sizeof(quiet)) && quiet) {
+-		sweet_console_muted = 1;
+-	}
++	sweet_console_muted = 1;
+ #endif
+ 	/*
+ 	 * Clear the panel at handoff: the console text and the loader's
+@@ -471,17 +476,12 @@ AppleCLCD::present(const uint8_t *rec)
+ 
+ 
+ 	if (!fConsolePaused) {
+-		int quiet = 0;
+ 		fConsolePaused = true;
+-#if defined(ARM64_BOARD_CONFIG_A5XELTE)
+-		if (PE_parse_boot_argn("a5fb_noconsole", &quiet, sizeof(quiet)) && quiet != 0) {
+-#else
+-		if (PE_parse_boot_argn("sweetfb_noconsole", &quiet, sizeof(quiet)) && quiet != 0) {
+-#endif
+-			/* Not PE_initialize_console(kPEDisableScreen): its console switch
+-			 * writes the read-only-late cons_ops_index and panics. */
+-			sweet_console_muted = 1;
+-		}
++		/* 0139: start() already muted the console; this is a belt-and-
++		 * braces call for a handoff that skipped start()'s mute path.
++		 * Not PE_initialize_console(kPEDisableScreen): its console switch
++		 * writes the read-only-late cons_ops_index and panics. */
++		sweet_console_muted = 1;
+ 	}
+ 
+ #if defined(ARM64_BOARD_CONFIG_A5XELTE)
+@@ -576,7 +576,13 @@ AppleCLCD::present(const uint8_t *rec)
+ 		    s->memory == NULL || last > s->memory->getLength()) {
+ 			src = 0;
+ 		}
+-		if (src != 0 && bpe == 4) {
++		/*
++		 * 0139: copy single-plane 4-byte surfaces only.  The video
++		 * compositor also hands us two-plane 0x62336138 YUV surfaces
++		 * whose bytesPerElement is 4; copying plane 0 as BGRA painted
++		 * chroma over the desktop.
++		 */
++		if (src != 0 && bpe == 4 && s->planeCount <= 1) {
+ 			for (int32_t y = 0; y < h; y++) {
+ 				uint8_t *drow = (uint8_t *)(fPixels + (uint64_t)(dy + y) * fRowBytes + (uint64_t)dx * 4);
+ 				const uint8_t *srow = (const uint8_t *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4);
