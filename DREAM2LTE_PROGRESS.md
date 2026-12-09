@@ -1277,3 +1277,55 @@ matched `5239616e67b98afed82969ce40641b091f0c97171656014c666a76180c2721ad`
 (16 818 176 B pulled back). `adb reboot` sent; the 3-5 minute iOS boot and
 the `sweetlog-137` pull follow. USERDATA was not written: the 13-chunk
 dreamgpu/Minecraft manifest still needs confirmation.
+
+### 0138: interior 4K pmap entries (2026-12-09)
+
+After the 13-chunk USERDATA update (`E:\hakios\s8gpu-mc-changed.json`, Minecraft
+1.1.5 + `/usr/local/bin/dreamgpu`) was written and verified on `sda28`, 0137 was
+retested. It panicked deterministically after warm resets with
+
+```
+panic(cpu 0 caller 0xfffffff00740c6e0): pmap_enter_options_internal:
+pmap 0xfffffff2ede380a0 v 0xfffe5b000 is not PAGE_SIZE aligned @pmap.c:5903
+```
+
+`0xfffe5b000 & 0x3fff == 0x3000`, i.e. an interior PTE of a 16K software page:
+the 0126 guard panics before `pmap_enter_pte()` reaches the ratio-4 group
+write. The 0137 ring shows no panic in that boot, so the offending mapping
+depends on the boot layout (it is not a fixed address).
+
+`xnu/patches/0138-dreamlte-pmap-interior-4k.patch` (SHA-256
+`5e21fc5274ef2da309996a1116708f33a2f5c9137cd118eac6d39a46b57a420c`):
+
+- `write_pte_fast()`: an unaligned `ptep` now writes only that one 4K PTE and
+  returns instead of panicking; the group write would spill into the
+  neighbouring software pages.
+- `pmap_enter_options_internal()`: the 0126 unaligned-VA panic becomes a
+  rate-limited `printf` (16 lines) with `v`, `pa`, `pmap` and
+  `__builtin_return_address(0)`, tagged `A5 PMAP: interior 4K`.
+- the replace-mapping path calls `pmap_remove_range()` with count 1 for an
+  interior VA, so only the requested 4K entry is torn down.
+- includes `<kern/misc_protos.h>` (the actual `printf` declaration; there is no
+  `kern/printf.h` in xnu-8796).
+
+Validated with `git apply --check --whitespace=error-all` on a fresh
+`xnu-8796.141.3` `pmap.c` reconstructed through 0008, 0126 and 0129. `git apply`
+order on the runner is lexical, so 0138 follows 0129.
+
+- CI: run `48291880964` (commit `aea3f45`, `macos_version=13.5`,
+  `kernel_config=DEVELOPMENT`, `machine_config=A5XELTE`, `macos-15-intel`);
+  `kernel.development.a5xelte` 17 097 352 B, SHA-256
+  `35bf64455b659bd0052824a75bdf5412c0c404883000e1e1508e99a2740ed44d`.
+  `strings` confirms one `A5 PMAP: interior 4K` and no `PTE write is unaligned`.
+- BOOT: `out\BOOT-dream2lte-0138-c8-1792m.img` 16 814 096 B, SHA-256
+  `c03adde8bfad789ed36847cc7f8b81ccd1a8c6620963ead4ed8beb77d11a9037`
+  (payload `out\payload-0138-c8-1792m.bin` 16 521 104 B, SHA-256
+  `069bf95bb097fa9192501094ebcb163774670ddd8f9809f517808be4c6f01d9a`,
+  cmdline `out\cmdline-0136.txt`, ADT `out\dream2lte-1792m-gpu.adt`).
+- Flashed to `sda7` from TWRP (`ce10182af104088a0b`, battery 62 %):
+  `flash-boot.ps1` wrote the image, the 16 818 176 B readback matched the
+  SHA-256 above, `adb reboot` sent.
+
+Next: pull `logs/sweetlog-138.txt` and read `A5 PMAP: interior 4K ... caller=`
+plus the deferred 0137 `SWEET FB: rec` / `swaps mask` lines. Only then decide on
+centering 1125x2436 or dropping `sweetfb_noconsole`.
