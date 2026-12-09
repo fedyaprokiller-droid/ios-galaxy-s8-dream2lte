@@ -1269,3 +1269,11 @@ Not flashed. Next, one TWRP session with user confirmation: flash
 E:\hakios\s8gpu-mc-changed.json`, boot, and run `dreamgpu selftest` in
 NewTerm. Keep the two steps separate so a black screen can still be blamed
 on the kernel.
+
+**Flash 0137 (2026-12-09).** The phone appeared in TWRP (`ce10182af104088a0b`,
+TWRP 3.7.1, battery 68 %): `tools\dreamlte\flash-boot.ps1` wrote
+`out\BOOT-dream2lte-0137-c8-1792m.img` to `sda7` and the readback SHA-256
+matched `5239616e67b98afed82969ce40641b091f0c97171656014c666a76180c2721ad`
+(16 818 176 B pulled back). `adb reboot` sent; the 3-5 minute iOS boot and
+the `sweetlog-137` pull follow. USERDATA was not written: the 13-chunk
+dreamgpu/Minecraft manifest still needs confirmation.
