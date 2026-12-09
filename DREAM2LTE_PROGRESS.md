@@ -1,4 +1,4 @@
-# Galaxy S8+ (SM-G955F, dream2lte) port — progress
+﻿# Galaxy S8+ (SM-G955F, dream2lte) port вЂ” progress
 
 Derivative of the Galaxy S8 port (`Floppikrob/ios-galaxy-s8`, branch `s8-dreamlte`).
 Both phones are Exynos 8895 (4x Cortex-A53 + 4x Mongoose M2), UFS 2.1, GIC-400,
@@ -45,14 +45,14 @@ Read from `/proc/device-tree`, `/proc/partitions`, `/dev/block/by-name`,
 | --- | --- | --- |
 | Framebuffer | `s3cfb.bootloaderfb=0xcc000000` in `/chosen/bootargs` | **identical** |
 | Panel | 1440x2960, `lcdtype=0x911013`, DECON_F `0x12860000`, `samsung,exynos8895-decon`, `trig_mode=0`, `psr_mode=2` | same DECON; panel variant differs |
-| RAM | `androidboot.dram_info=01,12,00,4G` → 4 GiB | same |
+| RAM | `androidboot.dram_info=01,12,00,4G` в†’ 4 GiB | same |
 | BOOT | `sda7`, 40960 KiB | **identical** |
 | USERDATA | **`sda28`**, 53032428 KiB (~50.6 GiB) | **differs**: the S8 doc's `sda24` is OMR here |
 | Other | EFS `sda3`, RECOVERY `sda8`, SYSTEM `sda17`, VENDOR `sda19`, PRODUCT `sda18`, CACHE `sda22`, HIDDEN `sda23` | numbers match Samsung's universal8895 layout |
 | UFS | `ufs@0x11120000`: reg `0x11120000/0x200`, `0x11121100/0x200`, ... | **identical** to the ADT node |
 | Touch | `stm,fts_touch` (ST FingerTipS) on `hsi2c@108E0000` at **`0x49`**, fw `stm/fts_cd568_dream2.fw`, project `Dream2G955`, max 1439x2959, IRQ gpio `0x63` | **differs**: S8 is Samsung S6SY761 at `0x48` |
 | Keys | power GPA2-4 (code 116), vol down GPA0-4 (114), vol up GPA0-3 (115), Bixby GPA0-6 (703) | **identical pins** |
-| Battery | MAX77865 gauge, `CHARGE_FULL=3500000` µAh = 3500 mAh | same gauge, different capacity |
+| Battery | MAX77865 gauge, `CHARGE_FULL=3500000` ВµAh = 3500 mAh | same gauge, different capacity |
 | PMIC | S2MPS17 rails (`vdd_ddi_1p6/1p8/3p0`, `tsp_io`, `tsp_avdd`, `vdd_ldo*`, `lldo`, `mldo`) + S2MPB02 | same family |
 | Ramoops | not in the running DT (Samsung logs through `sec_debug`); TWRP's own reserved-memory | **VERIFY in TWRP** |
 
@@ -75,16 +75,16 @@ added to the same compatible lists, not substituted.
 
 ## Changes made (not yet built on CI, not yet run)
 
-- `shim/dreamlte/board.h` — board facts for both phones, `DREAM2LTE` selects
+- `shim/dreamlte/board.h` вЂ” board facts for both phones, `DREAM2LTE` selects
   the S8+ identity; `loader.c` takes them from there. `BOARD_TOUCH_PROBE` is 0
   for the S8+ (the S6SY761 probe would address the wrong chip).
-- `shim/dreamlte/build.sh` — `BOARD=dream2lte` adds `-DDREAM2LTE`; `CROSS=`
+- `shim/dreamlte/build.sh` вЂ” `BOARD=dream2lte` adds `-DDREAM2LTE`; `CROSS=`
   allows a non-Linux cross prefix (e.g. `aarch64-none-elf-` on Windows).
-- `tools/mkadt_dreamlte.py` — `--device dreamlte|dream2lte`; verified locally:
+- `tools/mkadt_dreamlte.py` вЂ” `--device dreamlte|dream2lte`; verified locally:
   the dream2lte ADT is 9620 bytes vs 9576, the 44 extra bytes are the two
   `samsung,dream2lte*` strings. Node layout otherwise identical.
-- `tools/dreamlte/make-boot.sh` — `--device` flag, per-device ADT/payload names.
-- `tools/dreamlte/apply-dreamlte.py` — `--device` flag; defines `DREAM2LTE`
+- `tools/dreamlte/make-boot.sh` вЂ” `--device` flag, per-device ADT/payload names.
+- `tools/dreamlte/apply-dreamlte.py` вЂ” `--device` flag; defines `DREAM2LTE`
   and the 3500 mAh battery in `A5XELTE.h` / `SweetBattery.cpp`.
 
 ## Known blockers
@@ -96,25 +96,25 @@ added to the same compatible lists, not substituted.
    `research/ipsw-x/d22ap.adt missing, no /product node`: the iPhone X ADT
    template comes out of the IPSW. Enough for a loader/console bring-up, not
    for SpringBoard.
-3. **Stock BOOT.img** — `dreamlte_mkboot.py` reuses the stock header and the
+3. **Stock BOOT.img** вЂ” `dreamlte_mkboot.py` reuses the stock header and the
    DTBH section; it must be pulled from this phone (`sda7`) in TWRP, since
    Android without root cannot read the block device.
-4. **Ramoops addresses** — the loader writes its log to `0x92080000` /
+4. **Ramoops addresses** вЂ” the loader writes its log to `0x92080000` /
    `0x92180000`; whether TWRP for dream2lte reserves the same zones is only
    visible from inside TWRP (`/proc/device-tree/reserved-memory`,
    `/sys/fs/pstore`).
-5. **Toolchain** — solved locally: ARM GNU Toolchain 14.3.rel1 (mingw,
+5. **Toolchain** вЂ” solved locally: ARM GNU Toolchain 14.3.rel1 (mingw,
    `aarch64-none-elf`) extracted to `E:\hakios\toolchain\`; build with
    `CROSS=aarch64-none-elf-`. `.github/workflows/shim.yml` exists as a CI
    fallback but is not needed.
 
 ## Build artifacts produced locally (2026-12-05)
 
-- `shim/dreamlte/out/Image` — **58864 bytes**, banner
+- `shim/dreamlte/out/Image` вЂ” **58864 bytes**, banner
   `S8LOADER BEGIN  (ios-s8 dream2lte XNU loader)`, no stray `dreamlte`.
-- `out/dream2lte.adt` — **9620 bytes**, `--device dream2lte`.
-- `out/payload.bin` — **16497328 bytes** from `kernel.development.a5xelte`
-  (SHA256 `c41a52f6…fb951e`), `fixups: 0` (no rebase), entry
+- `out/dream2lte.adt` вЂ” **9620 bytes**, `--device dream2lte`.
+- `out/payload.bin` вЂ” **16497328 bytes** from `kernel.development.a5xelte`
+  (SHA256 `c41a52f6вЂ¦fb951e`), `fixups: 0` (no rebase), entry
   `0xfffffff007424488`, phys base `0xfffffff006000000`, `kernel_end`
   `0xfffffff0088ac000`. cmdline: `debug=0xc serial=3 cpus=1 keepsyms=1
   -enable_kprintf_spam -noprogress wdt=-1 wdt_test=no_user_checkin
@@ -516,7 +516,7 @@ three hours, so it was cancelled and re-dispatched on `macos-15-intel` with
 
 The 8-core 1792 MiB image was built from that kernel, the same
 `out/dream2lte-1792m.adt`, `shim/dreamlte/out/Image` and the stock
-`s8plus-facts/twrp/BOOT-stock-dream2lte.img` (SHA-256 `80003ceb…1bd1250`). The
+`s8plus-facts/twrp/BOOT-stock-dream2lte.img` (SHA-256 `80003cebвЂ¦1bd1250`). The
 cmdline is byte-identical to the proven 0127 c8 image (`cpus=8`,
 `dram-size=0x70000000`, `vm_compression_limit=1048576`, `sweetfb_hz=30`,
 `a5fb_noconsole=1` + `sweetfb_native=1`; 0127 honours both console keys):
@@ -634,12 +634,12 @@ install cannot recreate the panic. The stock Files.app is not restorable: it is
 absent from the pristine image too (it ships in Apple's system cryptex, which
 is not mounted here).
 
-## UI bugs: display-off, keyboard «123», Date & Time (2026-12-08)
+## UI bugs: display-off, keyboard В«123В», Date & Time (2026-12-08)
 
 Three reports after 0129: the power button does not blank the panel, the
-system keyboard's «123» key does nothing, and Settings → Основные → Дата и
-время does not open. None of them is a crash: the 0129 console ring has no
-`CRASH` line for Preferences, kbd or SpringBoard. «123» taps arrive
+system keyboard's В«123В» key does nothing, and Settings в†’ РћСЃРЅРѕРІРЅС‹Рµ в†’ Р”Р°С‚Р° Рё
+РІСЂРµРјСЏ does not open. None of them is a crash: the 0129 console ring has no
+`CRASH` line for Preferences, kbd or SpringBoard. В«123В» taps arrive
 (`S8 TOUCH: down id=0 x=69..103 y=1832..1864`, no `edge` flag), and the
 keyboard resources are intact (`KBLayouts_iPhone.dat` byte-identical to the
 pristine image, `UI-Numbers = 123` in `Keyboard-default.plist`).
@@ -665,8 +665,8 @@ readback; it was tested by rewriting 0129.
 
 Kernel build: workflow_dispatch run `48064295963` (macos-15-intel,
 `main` = `f869953`) succeeded in ~13 min. Every `macos-15` (arm64) run before
-it was cancelled while still queued with “The job was not acquired by Runner
-of type hosted”; queue times for macos-13 were over 30 min. `macos-15-intel`
+it was cancelled while still queued with вЂњThe job was not acquired by Runner
+of type hostedвЂќ; queue times for macos-13 were over 30 min. `macos-15-intel`
 has started in ~4 s on all three recent successes.
 
 | file | flash chunk | size | SHA-256 |
@@ -692,8 +692,8 @@ sweetscan=Preferences,kbd,MobileSMS,NewTerm
 sweetnull=Preferences,kbd,MobileSMS,NewTerm,SpringBoard,backboardd
 ```
 
-Next: boot it, press power twice, open Date & Time and the «123» keyboard and
-leave each broken state ≥5 min, then return to TWRP and pull the ring with
+Next: boot it, press power twice, open Date & Time and the В«123В» keyboard and
+leave each broken state в‰Ґ5 min, then return to TWRP and pull the ring with
 `tools/dreamlte/pull-sweetlog.ps1 -Name s8ui`; symbolicate `SMP` lines with
 `tools/dreamlte/symbolicate-smp.sh` and read the `|Preferences|`, `|MobileSMS|`
 and `|kbd|` lines.
@@ -703,10 +703,10 @@ button now blanks the panel and wakes it: 0130 works. Blanking is slow
 (~3 s, a gradual fade), waking is instant. The cause is the existing fade in
 `SweetFramebuffer.cpp`: `kSweetFBRequestPowerChange` sets `fPowerOff` and the
 vsync callback halves every channel for 7 frames (`step <= 6`), rewriting the
-full 1440×2960 frame each time (~119 MB of read-modify-write) at the current
-~5 FPS, so the 7-step fade takes seconds. It is cosmetic; a faster fade (1–2
+full 1440Г—2960 frame each time (~119 MB of read-modify-write) at the current
+~5 FPS, so the 7-step fade takes seconds. It is cosmetic; a faster fade (1вЂ“2
 steps) is possible in a later patch. The Date & Time section still does not
-open in this boot; the «123» test is postponed, so no log was pulled yet and
+open in this boot; the В«123В» test is postponed, so no log was pulled yet and
 the `SMP`/`|name|` evidence is still pending.
 
 ## Update 2026-12-08 (2): ring evidence, 16K alignment (0132), snake fix
@@ -727,7 +727,7 @@ The fresh 0131 ring (`logs/sweetlog-s8ui.bin` / `.txt`, 263 026 B, 4 280 lines,
   shared cache `slide 0x54684000`). Date & Time auto-timezone uses
   CoreLocation, so locationd is the prime suspect for the hang.
 
-The «123» failure is a coordinate problem, not a dead key. The ring shows a
+The В«123В» failure is a coordinate problem, not a dead key. The ring shows a
 short tap whose lift drifts to the panel edge, so UIKit sees a drag, not a tap:
 
 ```
@@ -811,17 +811,17 @@ Written to `sda7` from TWRP with a byte-for-byte readback match.
 Next on device: power-cycle ten times and confirm boot/no panic, then pull the
 ring (`tools/dreamlte/pull-sweetlog.ps1 -Name s8ui132`) and read the `A5`
 lines. `xnu/patches/0133-dreamlte-touch-edge-motion-filter.patch` (edge-motion
-drop, `git apply --check`-clean) is the touch fix for the «123» key; it is not
+drop, `git apply --check`-clean) is the touch fix for the В«123В» key; it is not
 built or flashed yet.
 
 **First on-device 0132 result (2026-12-08).** The flash/readback was fine, but
 the first two boots after it still panicked; only reconnecting the battery
-flex produced a working boot — the same pattern as before 0132. The user
+flex produced a working boot вЂ” the same pattern as before 0132. The user
 reported two panic addresses, `0xfffffff37c63cb` and `0xfffffff69ab8a9`.
 Both fall inside allocator VA on the known-good 0131 boot: the first is in the
-zone map (`zones 0xfffffff08a74c000–0xfffffff68a74c000`, specifically GEN1
-`0xfffffff2a49c4000–0xfffffff38ae1c000`), the second just inside
-`kmem_ptr_range` (`0xfffffff69a8d4000–0xfffffff6f2374000`). Both have non-page
+zone map (`zones 0xfffffff08a74c000вЂ“0xfffffff68a74c000`, specifically GEN1
+`0xfffffff2a49c4000вЂ“0xfffffff38ae1c000`), the second just inside
+`kmem_ptr_range` (`0xfffffff69a8d4000вЂ“0xfffffff6f2374000`). Both have non-page
 low bits (`0x3cb`, `0x8a9`), so if they are the panic `v` the caller is passing
 a byte-offset VA, not merely a misaligned range start; 0132's range alignment
 would not fix that. If they are `pc`/`lr`/`far`, they are wild-jump/fault
@@ -838,12 +838,12 @@ successful battery-reconnect boot to read the `A5 zone`/`A5 kmem` audit.
 `logs/sweetlog-s8ui132.txt` (4 822 lines, flush #81) from the successful
 battery-reconnect boot. The alignment work is confirmed:
 
-- every early range start/end on lines 7–30 is a 16K multiple (0 offenders);
+- every early range start/end on lines 7вЂ“30 is a 16K multiple (0 offenders);
 - all 7 zone submaps print `16k=1` (`A5 zone: VM/RO/GEN0..3/DATA`), 0 print
   `16k=0`;
 - `kmem_large_ranges[4]` = `0xfffffffb6faf8000` and `[5]` =
   `0xfffffffaa6798000`, both 16K aligned (0131 had non-aligned
-  `…7c9e39800` / `…70cc1e800`);
+  `вЂ¦7c9e39800` / `вЂ¦70cc1e800`);
 - `A5 zone sizes: PAGE_SHIFT=14 PAGE_SIZE=0x4000`, and
   `A5 kmem: misaligned entries=0`.
 
@@ -855,7 +855,7 @@ handed to `pmap_enter` by the faulting caller. Note the `A5 kmem` audit runs in
 `kmem_range_init` before the per-subsystem `kmem_suballoc`s exist, so the `A5
 zone` lines cover the zone submaps but a later-rank audit is still needed for
 the kmem submaps. The blocking artifact for the next step is the panic text
-(`pmap` pointer, `v`, `mem_sz`, `@pmap.c:…`, and the backtrace), i.e. the
+(`pmap` pointer, `v`, `mem_sz`, `@pmap.c:вЂ¦`, and the backtrace), i.e. the
 photo the user is preparing.
 
 **0133 built and flashed (2026-12-08).** `xnu` run `48123602915`
@@ -874,7 +874,7 @@ byte-for-byte readback match.
 | `out/BOOT-dream2lte-0133-c8-1792m.img` | 16 789 520 B | `8892052f7b0a47a3c5052e4f7edc064a58cb2de0c99d518ae1c6355ae0d6a6a8` |
 
 Next on device: boot 0133 (battery reconnect for the best odds), then tap
-«123» on the keyboard and check the ring for `S8 TOUCH: drop edge motion`
+В«123В» on the keyboard and check the ring for `S8 TOUCH: drop edge motion`
 plus lines 4184-style `touch 0 up ... edge`. 0133 is touch-only, so a panic
 during this test is still the unrelated probabilistic one. Also run the
 cold-vs-warm matrix: full power-off + wait versus Power+VolDown, and record
@@ -1143,7 +1143,7 @@ If the boot hangs in the power-off sequence, reflash the 0134 image (no
 `dreamgpu`) to recover.
 
 **0136 device result (2026-12-09 00:20 +03).** Flashed to `sda7` and read
-back byte-for-byte (`F32B85AC…D7BFD39`). Ring `logs/sweetlog-136.txt`:
+back byte-for-byte (`F32B85ACвЂ¦D7BFD39`). Ring `logs/sweetlog-136.txt`:
 
 - `pd-g3d before: cfg 0x0000000f status 0xf`;
 - `GPU_ID 0x60a00001 = Mali-G71 (Bifrost gen1) (arch 6.0 rev 10 product 0)`;
@@ -1388,7 +1388,7 @@ driver report 1440x2960 while the ADT canvas is 1125x2436.  The centred mode
 is the correct one and needs no scaler.
 
 `xnu/patches/0139-dreamlte-fb-center.patch` (commit `0f97c55`, SHA-256
-`???`): DREAMLTE always reports 1125x2436 and centres it (157/262 px), drops
+`0b0d4b1a64c8c91f66ac5018dfb7c3faf6ba54b567dd527d8248a853dc66a25d`): DREAMLTE always reports 1125x2436 and centres it (157/262 px), drops
 `sweetfb_native`; mutes the console unconditionally (drops
 `a5fb_noconsole`/`sweetfb_noconsole`); copies only single-plane `bpe==4`
 surfaces so the two-plane `0x62336138` YUV layers cannot overwrite the
