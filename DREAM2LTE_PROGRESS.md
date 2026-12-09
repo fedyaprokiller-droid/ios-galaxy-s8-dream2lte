@@ -1395,3 +1395,36 @@ surfaces so the two-plane `0x62336138` YUV layers cannot overwrite the
 desktop as BGRA; logs the offsets once.  `out\cmdline-0139.txt` is 481 B with
 `sweetfb_hz=30`, `vm_compression_limit=1048576`, `dreamgpu=1`, no console or
 native keys.
+
+### 0139: permanent centred canvas, console mute (2026-12-09)
+
+`xnu/patches/0139-dreamlte-fb-center.patch` (SHA-256
+`56608867acae0986e33139aef5d7e4dbebaed06a3cde0a832fd466756ca6af77`, commit
+`1f2401e`): for DREAMLTE the driver always reports the iPhone X 1125x2436
+canvas and centres it at 157,262 on the 1440x2960 panel, logs that once; the
+console is muted unconditionally at handoff (both `a5fb_noconsole` and
+`sweetfb_noconsole` are gone); `present()` copies only single-plane `bpe==4`
+surfaces, so the two-plane `0x62336138` YUV layers cannot overwrite the
+desktop as BGRA.
+
+The first 0139 CI run (kernel `5c0b0a68...b11f44a`, run `48300837968`) did
+**not** contain the change: the patch used `a/xnu/iokit/...` paths while this
+pipeline applies patches from the xnu root, so `git apply` skipped it
+silently and the build succeeded with the old source.  The patch now uses
+`a/iokit/...`; the build tree of the accepted run shows the 0139 hunks.
+
+| file | size | SHA-256 |
+| --- | --- | --- |
+| `out/ci-xnu-48303444810/kernel.development.a5xelte` | 17 097 352 B | `69c3977aeac58d8eec9da9369c79d216bd2bd980f781575613adabfd5933d44f` |
+| `out/cmdline-0139.txt` | 481 B | `35e7f3a661fcafb2a3599323cd6c7390242e7a4ff88c537077fa5aafddf349f7` |
+| `out/payload-0139-c8-1792m.bin` | 16 521 104 B | `48f73e309d93e90ee5ae887e585df1acd07eb12075b6daccea4432dd129bc455` |
+| `out/BOOT-dream2lte-0139-c8-1792m.img` | 16 814 096 B | `fcd5f4335b7c080cd20bf8614e568f1266cc3b205f766d055d2139aa83e26604` |
+
+The kernel contains `canvas %ux%u centred` and `A5 PMAP: interior 4K`, and no
+longer parses `sweetfb_native` in `SweetFramebuffer.cpp` (the touch driver and
+SweetHID still parse it, which is correct: absent means the centred mapping).
+`payload` cmdline reads back 481 B with no `sweetfb_native`/`noconsole` and
+with `dreamgpu=1`, `sweetfb_hz=30`, `vm_compression_limit=1048576`.
+
+Flashed to `sda7` from TWRP (battery 55 %): the 16 818 176 B readback matched
+the SHA-256 above, `adb reboot` sent.  The next ring is `sweetlog-139`.
