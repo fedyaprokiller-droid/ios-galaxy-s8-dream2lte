@@ -1,8 +1,16 @@
 diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
-index 6fef088..ed5b5fb 100644
+index 6fef088..4da2a67 100644
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
-@@ -618,9 +618,18 @@ write_pte_fast(pt_entry_t *ptep, pt_entry_t pte)
+@@ -45,6 +45,7 @@
+ #include <kern/zalloc.h>
+ #include <kern/zalloc_internal.h>
+ #include <kern/kalloc.h>
++#include <kern/misc_protos.h>
+ #include <kern/spl.h>
+ #include <kern/startup.h>
+ #include <kern/trustcache.h>
+@@ -618,9 +619,18 @@ write_pte_fast(pt_entry_t *ptep, pt_entry_t pte)
  	 */
  	__unreachable_ok_push
  	if (TEST_PAGE_RATIO_4) {
@@ -23,7 +31,7 @@ index 6fef088..ed5b5fb 100644
  		}
  
  		if ((pte & ~ARM_PTE_COMPRESSED_MASK) == ARM_PTE_EMPTY) {
-@@ -5899,8 +5908,18 @@ pmap_enter_options_internal(
+@@ -5899,8 +5909,18 @@ pmap_enter_options_internal(
  	 * VA here instead of the opaque ptep in write_pte_fast().
  	 */
  	if (TEST_PAGE_RATIO_4 && ((uintptr_t)v & PAGE_MASK)) {
@@ -44,7 +52,7 @@ index 6fef088..ed5b5fb 100644
  	}
  
  	/* Only check kernel_pmap here as CPUWINDOWS only exists in kernel address space. */
-@@ -6056,7 +6075,8 @@ pmap_enter_options_internal(
+@@ -6056,7 +6076,8 @@ pmap_enter_options_internal(
  					continue;
  				}
  			}
