@@ -1168,3 +1168,60 @@ read 23%; the charger was not connected (`external=0 charging=0`).
 Next: a small userland tool that opens `ExynosMaliGPU` and exercises
 selectors 0/2/5/6, then a minimal job-submission test; separately try
 disabling auto time zone / locationd for the Date & Time hang.
+
+**dreamgpu userland tool (2026-12-09).** Commit `e8952ed` adds
+`tools/gputool/main.c` (git blob `4ffb408162b2ceb9ae3ff7edfa94f70d1031e3d3`),
+`tools/gputool/entitlements.plist` (`d4a2fbc7f0945e8b3508ec3f3d14149837c35a72`)
+and `.github/workflows/build-gputool.yml`
+(`71aa6af8fb5fc517ed48bcd1cc717b39a4468f90`). The workflow runs on
+`macos-15-intel`, cross-compiles arm64, ad-hoc signs with
+`platform-application`, `get-task-allow`, no-sandbox,
+skip-library-validation and
+`com.apple.security.iokit-user-client-class = ExynosMaliGPUUserClient`,
+and uploads artifact `gputool` (run `48278918394`, success, artifact
+`16270193027`).
+
+The signed binary is `out/apps/dreamgpu`, 89 968 B, SHA-256
+`d31b7667e5e75fd280a4eeceba8f4ffcde3ad17b23f0cea969656edcece56a72`;
+checked as Mach-O 64-bit arm64 (`feedfacf`, cputype `0100000c`) with both
+the IOKit class entitlement and `platform-application` strings inside the
+signature blob. Commands: `info`, `props`, `status`, `read32`, `write32
+--force`, `power on|off`, `map`, `cmdpage n|all`, `reset`, `job`
+(prepares a Bifrost SET_VALUE descriptor and refuses to submit unless
+`--submit --force`), `selftest`; `--keep-on` and `--verbose` are global.
+
+`install-s8bench.ps1` gained `-Cli`: it stages the binary as `/work/dreamgpu`,
+and `install-s8bench.sh` now accepts an app, a CLI or both, writing the CLI
+to `/usr/local/bin` (root:wheel 0755) which is already in NewTerm's PATH.
+The app/LaunchServices/csstore path is unchanged when only `-Cli` is used.
+Real job submission stays blocked on MMU page tables, cache maintenance,
+a GPU IRQ handler and a compiled shader.
+
+**Frame log 0137 (2026-12-09).** Patch
+`xnu/patches/0137-dreamlte-fb-swap-log.patch` (3 403 B, git blob
+`09ae0e6cc5067ca9fab83241400762293a5a8632`, commit `5f5e4a8`), validated
+locally by rebuilding the post-0134 `SweetFramebuffer.cpp` from 0046 +
+every later patch that touches it and applying 0137 with `git apply`.
+
+Evidence that forced it: 0132/0134 created `1440x2960` BGRA surfaces
+(bpr 5888, single plane) and logged 16 `SWEET FB: swap` lines; 0135/0136
+created `1125x2436` BGRA (bpr 4608) plus 2-plane YUV `1440x2960` and logged
+**zero** swaps even though the `presented as 1440x2960` line is identical.
+The old `present()` logged only enabled layers whose `sweet_surface_copy`
+returned a surface, so `mask == 0`, an id-0 layer or a YUV-only record left
+no trace; "no swap line" could mean no record at all or a record with an
+empty mask. 0127 also clears the panel on the first present, so an empty
+first mask ends on black and only a later valid present repaints it.
+
+0137 therefore counts every record, prints the first 80, every 300th and
+any record whose mask or layer ids changed: `rec <n> swap <id> mask <m>
+layer <l> on|off id <s> surf <w>x<h> fmt <f> bpe <b> bpr <r> planes <p>
+a <sx>,<sy> <aw>x<ah> b <dx>,<dy> <w>x<h>`. `swap()` now logs the first 20
+calls and every 1000th with the record mask. The unused
+`sweet_fb_swaps_logged` is gone. No copy behaviour changed: still no
+scaling or centering, and `a5fb_noconsole=1` is kept because it only sets
+`sweet_console_muted`, not the GUI path.
+
+Next: build the 0137 kernel, wrap the same 1792 MiB / `cpus=8` /
+`dreamgpu=1` image, flash `sda7`, let it run 3-5 min, pull the ring and
+read the `rec` lines; only then decide whether 1125x2436 needs centering.
