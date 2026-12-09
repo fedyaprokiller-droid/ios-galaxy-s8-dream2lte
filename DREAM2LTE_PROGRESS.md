@@ -1369,3 +1369,29 @@ cmdline without `sweetfb_native`, 498 B, SHA-256
 `0130e2949d8e57a81761ac8a0714c4191bdb9b28db6d81398a1eb5d95324fae7`), flashed
 to `sda7` and read back. This asks for the centered 1125x2436 mode; the ring
 `logs/sweetlog-138b.txt` will show whether `SwapEnd` returns.
+
+### 0138b ring: the centred 1125x2436 mode presents (2026-12-09)
+
+`logs/sweetlog-138b.txt` (3 880 lines, flush #82, battery 55 %) is the
+confirmation the 0138 ring was missing:
+
+- `SWEET FB: AppleCLCD 1440x2960 stride 5760 at 0xcc000000, default surface 1,
+  presented as 1125x2436` - without `sweetfb_native` the driver reports the
+  iPhone X canvas.
+- `backboardd` creates `1125x2436` BGRA `bpr 4608` surfaces (ids 2 and 3) and
+  sends `SwapEnd` (selector 5); `SWEET FB` copies records 1-5.
+- no `AppleM2ScalerCSCDriver` loop, no panic, no `A5 PMAP: interior 4K`;
+  touch events (`S8 TOUCH` / `SWEET HID`) and SpringBoard sampling continue.
+
+So the 0138 black screen was exactly the `sweetfb_native=1` cmdline making the
+driver report 1440x2960 while the ADT canvas is 1125x2436.  The centred mode
+is the correct one and needs no scaler.
+
+`xnu/patches/0139-dreamlte-fb-center.patch` (commit `0f97c55`, SHA-256
+`???`): DREAMLTE always reports 1125x2436 and centres it (157/262 px), drops
+`sweetfb_native`; mutes the console unconditionally (drops
+`a5fb_noconsole`/`sweetfb_noconsole`); copies only single-plane `bpe==4`
+surfaces so the two-plane `0x62336138` YUV layers cannot overwrite the
+desktop as BGRA; logs the offsets once.  `out\cmdline-0139.txt` is 481 B with
+`sweetfb_hz=30`, `vm_compression_limit=1048576`, `dreamgpu=1`, no console or
+native keys.
