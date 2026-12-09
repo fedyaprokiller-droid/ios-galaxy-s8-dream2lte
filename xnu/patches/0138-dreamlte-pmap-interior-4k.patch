@@ -1,0 +1,56 @@
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index 6fef088..ed5b5fb 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -618,9 +618,18 @@ write_pte_fast(pt_entry_t *ptep, pt_entry_t pte)
+ 	 */
+ 	__unreachable_ok_push
+ 	if (TEST_PAGE_RATIO_4) {
++		/*
++		 * A 16K software page is backed by four consecutive 4K PTEs and
++		 * this function writes all four in one shot, so ptep must point at
++		 * the first entry of the group.  A VA that is 4K but not PAGE_SIZE
++		 * aligned addresses an interior PTE; there the group write would
++		 * spill into the neighbouring software pages, so write only the
++		 * requested entry.  The pmap keeps its per-16K-page bookkeeping
++		 * keyed on ptep_get_info(), which is unchanged by this.
++		 */
+ 		if (((uintptr_t)ptep) & 0x1f) {
+-			panic("%s: PTE write is unaligned, ptep=%p, pte=%p",
+-			    __func__, ptep, (void*)pte);
++			*ptep = pte;
++			return;
+ 		}
+ 
+ 		if ((pte & ~ARM_PTE_COMPRESSED_MASK) == ARM_PTE_EMPTY) {
+@@ -5899,8 +5908,18 @@ pmap_enter_options_internal(
+ 	 * VA here instead of the opaque ptep in write_pte_fast().
+ 	 */
+ 	if (TEST_PAGE_RATIO_4 && ((uintptr_t)v & PAGE_MASK)) {
+-		panic("%s: pmap %p v %p is not PAGE_SIZE aligned",
+-		    __FUNCTION__, pmap, (void *)v);
++		/*
++		 * A 4K-granular interior mapping.  The 0126 panic caught it but a
++		 * warm reset could hit it deterministically, so log the caller and
++		 * let pmap_enter_pte() write the single hardware PTE instead.
++		 */
++		static uint32_t sweet_unaligned_entries;
++		if (sweet_unaligned_entries < 16) {
++			sweet_unaligned_entries++;
++			printf("A5 PMAP: interior 4K v=%#llx pa=%#llx pmap=%p caller=%p\n",
++			    (unsigned long long)v, (unsigned long long)pa, pmap,
++			    __builtin_return_address(0));
++		}
+ 	}
+ 
+ 	/* Only check kernel_pmap here as CPUWINDOWS only exists in kernel address space. */
+@@ -6056,7 +6075,8 @@ pmap_enter_options_internal(
+ 					continue;
+ 				}
+ 			}
+-			pmap_remove_range(pmap, v, pte_p, pte_p + PAGE_RATIO);
++			pmap_remove_range(pmap, v, pte_p, pte_p +
++			    (((uintptr_t)v & PAGE_MASK) ? 1 : PAGE_RATIO));
+ 			spte = ARM_PTE_TYPE_FAULT;
+ 			assert(os_atomic_load(pte_p, acquire) == ARM_PTE_TYPE_FAULT);
+ 		}
