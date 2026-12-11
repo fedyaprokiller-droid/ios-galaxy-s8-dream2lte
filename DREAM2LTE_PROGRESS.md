@@ -1634,3 +1634,39 @@ BOOT 16 816 144 B
 The kernel strings contain `idma cand` / `copy %llu us wait`, and BOOT
 was written to `sda7` with an exact readback.  The phone sits in TWRP
 until the iOS boot for the timing/address sample.
+
+### 0143 result: the copy costs 8 ms of a 16.7 ms DECON frame
+
+Third 0143 boot, this time with ~20 s of active swiping, produced the
+first `perf` window (300 copies, `sweetfb_hz=30` -> 10 s of dirty
+frames):
+
+```
+SWEET FB: idma cand id 2 1440x2960 bpr 5888 phys 0x8c2ce0000 seg 16384 need 17428352 low4g 0
+SWEET FB: idma cand id 3 1440x2960 bpr 5888 phys 0x8b971c000 seg 16384 need 17428352 low4g 0
+SWEET FB: perf 300 frames 4877 MB copy 7997 us wait 8468 us 2032 MB/s
+```
+
+Readings:
+
+- the full-screen copy is **8.0 ms for 16.3 MB (2032 MB/s)**; the
+  remaining 8.5 ms is the DECON frame-done wait, i.e. presents are
+  scheduled on every second 60 Hz tick;
+- DECON scans the panel at 60 Hz (16.67 ms period), so the copy uses
+  **48 % of one scan period** and always finishes before the next fetch
+  starts (`sweet_fb_wait_frame_done` + copy < 16.67 ms).  That is why
+  there is no tearing with the present sync; the margin is ~2x;
+- only the first measurement mattered for zero-copy and it is negative:
+  both compositor surfaces are at `0x8b/0x8c...`, **above 4 GiB**, and
+  `getPhysicalSegment` returns **16 KiB segments** (not contiguous).
+  DECON IDMA has a 32-bit base register and no IOMMU mapping, so a
+  direct flip is impossible with the current allocator.  A zero-copy
+  path would need a dedicated low-bank (<4 GiB) physically contiguous
+  surface pool inside SweetSurface - a separate project whose only
+  visible gain is freeing 8 ms of CPU per 33 ms, not a frame-rate jump;
+- the real ceiling is 60 Hz DECON with copies at 30 Hz
+  (`sweetfb_hz=30`).  Since the copy fits in ~half a scan period, the
+  next cheap experiment is `sweetfb_hz=60` in the cmdline (no kernel
+  rebuild, same 0143 kernel/ADT): presents would then take ~16.5 ms
+  per 16.67 ms tick, so it either doubles the update rate or shows
+  tearing if the compositor cannot keep up.
