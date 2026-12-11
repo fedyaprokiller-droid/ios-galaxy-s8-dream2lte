@@ -1456,3 +1456,71 @@ The next step is to finish Setup offline: set `SetupDone` and
 `/var/mobile/Library/Preferences/com.apple.purplebuddy.plist`,
 then SpringBoard should draw the desktop.
 
+### 0141: native 1440x2960 panel + Setup finished offline (2026-12-11)
+
+0139 hard-coded the iPhone X canvas for DREAMLTE, so an ADT canvas of
+1440x2960 alone would mismatch `GetDisplaySize` and letterbox (or stall).
+`xnu/patches/0141-dreamlte-native-panel.patch` (2 228 B, SHA-256
+`EB35E1943790B8465BA84CC79FABF2760232C38F459E6694C4001902B2B53969`)
+parses `sweetfb_native` again for DREAMLTE: without it the centred
+1125x2436 canvas stays the default; with it the driver reports the real
+1440x2960 panel, `fOffX = fOffY = 0`, and the compositor layers are copied
+1:1.  The touch driver (0124) reads the same argument and switches to its
+native mapping, which normalises the whole panel into the 0..1080 x
+0..1920 HID range, so touch follows the full screen with no userspace
+offset.
+
+ADT and cmdline are rebuilt to match:
+
+| file | size | SHA-256 |
+| --- | --- | --- |
+| `out/dream2lte-1792m-gpu-native.adt` | 12 616 B | `BC3AA7FD4B1AF5624BB0524CC4A8BA5A656D323D494CF570FE10ADA6D9DF15D8` |
+| `out/cmdline-0141.txt` | 498 B | `3AED32F4524A88F6D62EA29EB4257FF8F73AF2120784B17063320FA751725DC2` |
+
+The ADT is the 1792 MiB dream2lte GPU tree with `canvas-width/height` =
+1440/2960; the cmdline is cmdline-0139 plus `sweetfb_native=1` (still
+`dreamgpu=1`, `sweetfb_hz=30`, `vm_compression_limit=1048576`).
+
+Setup is skipped offline.  `tools/dreamlte/install-s8bench.ps1 -SetupDone`
+(no app or CLI staged) mounts the HFS+ image in the helper VM, fsck's it
+clean, and rewrites
+`/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist`
+with `SetupDone = true` and `SetupFinishedAllSteps = true`, preserving the
+existing binary-plist format and `mobile:mobile` ownership; post-edit fsck
+was clean.  The manifest diff against the already-flashed image is three
+32 MiB chunks (0, 215, 388; SHA-256 `456ad134...`, `fdb7faa2...`,
+`4c42c78c...`).  The phone's pre-flash chunks are backed up under
+`E:\hakios\rollback\chunk-{0,215,388}.bin`; the three chunks were written
+to `sda28` and the readback SHA-256 matched the image.
+
+Kernel build: `xnu` run `48737821517` (`macos-15-intel`, head `512bd41`)
+succeeded; its log shows `Applying patch .../0141-dreamlte-native-panel.patch`
+right after 0139 with no skip warning.
+
+| file | size | SHA-256 |
+| --- | --- | --- |
+| `out/ci-xnu-48737821517/kernel.development.a5xelte` | 17 097 352 B | `48BAEA87160C66EA681C538A12770CB82131F8A60FE2AB39120E009743C45E86` |
+| `out/payload-0141-c8-1792m.bin` | 16 521 168 B | `919F3CEEA5EDA30361670352C0A8059CDA7CA0C9A3616AF2B2EAE5C1CB05270E` |
+| `out/BOOT-dream2lte-0141-c8-1792m.img` | 16 814 096 B | `B680D0130079BDD85CCE23C324FD7A79CE80D9133E6100B684D35880F977EBAD` |
+
+The payload contains the 498 B cmdline (`sweetfb_native=1`).  BOOT was
+flashed to `sda7` from TWRP (battery 99 %) and the readback matched
+`B680D013...`; the phone was rebooted to iOS.
+
+First 0141 boot: the Setup assistant no longer appears and SpringBoard's
+desktop comes up.  The user reports that the image now fills the whole
+1440x2960 panel (no centred 1125x2436 frame, no letterbox) and that the
+desktop is usable.  This is a visual confirmation; the kernel ring has not
+been pulled yet (the phone is in iOS, where adb is not available, so the
+log pull still needs a manual boot to TWRP).  The 8-core/1792 MiB build
+from 0139 is unchanged; 0141 only changes the reported logical panel.
+
+GPU note: `dreamgpu` still probes the Mali-G71 from NewTerm, but Minecraft
+1.1.5 (installed in `/Applications`) exits at launch.  That is expected:
+the kernel has no OpenGL ES/Metal driver for Bifrost, so any app that
+creates a GL/Metal context fails before it can draw.  The "smoother in
+some places, unchanged or worse in others" feel is consistent with the CPU
+compositor copying 1440x2960 frames while `dreamgpu` only touches registers
+and descriptors, not the render path.
+
+
