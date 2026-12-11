@@ -1,0 +1,44 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 074dbd2..c0426c1 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -81,8 +81,9 @@ enum {
+  * rdar://45025538 bar for 360x800 points). The display is therefore
+  * presented as the iPhone X panel, 1125x2436 (375x812 points @3x), and the
+  * centered 1080x2400 part of it is shown on the 1080x2400 panel.  The
+- * DREAMLTE (S8+) build always reports that logical size and centres it on
+- * the 1440x2960 panel (157 px sides, 262 px top and bottom).
++ * DREAMLTE (S8+) build reports that logical size by default and centres it
++ * on the 1440x2960 panel (157 px sides, 262 px top and bottom);
++ * sweetfb_native=1 reports the whole 1440x2960 panel instead.
+  */
+ #define SWEET_FB_LOGICAL_W              1125
+ #define SWEET_FB_LOGICAL_H              2436
+@@ -193,15 +194,19 @@ AppleCLCD::start(IOService *provider)
+ 	fLogicalH = fHeight;
+ #if defined(DREAMLTE)
+ 	/*
+-	 * 0139: the ADT canvas is the iPhone X 1125x2436, and CoreAnimation
+-	 * renders exactly that canvas.  Always report the iPhone X panel and
+-	 * centre it on the physical framebuffer.  The old sweetfb_native=1
+-	 * escape hatch made the driver report the 1440x2960 panel while the
+-	 * compositor built 1125x2436 layers; backboardd then waited forever
+-	 * for the absent AppleM2ScalerCSCDriver and never reached SwapEnd.
++	 * 0141: the ADT canvas must match the size reported here.  With
++	 * sweetfb_native=1 the driver reports the real 1440x2960 panel and the
++	 * builder writes a 1440x2960 canvas, so the compositor's layers are
++	 * copied 1:1 and nothing is letterboxed.  Without the argument the
++	 * iPhone X 1125x2436 canvas is reported and centred.  The touch driver
++	 * (0124) reads the same argument and uses its native mapping.
+ 	 */
+-	fLogicalW = SWEET_FB_LOGICAL_W;
+-	fLogicalH = SWEET_FB_LOGICAL_H;
++	int native = 0;
++	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
++	if (!native) {
++		fLogicalW = SWEET_FB_LOGICAL_W;
++		fLogicalH = SWEET_FB_LOGICAL_H;
++	}
+ #elif !defined(ARM64_BOARD_CONFIG_A5XELTE)
+ 	int native = 0;
+ 	PE_parse_boot_argn("sweetfb_native", &native, sizeof(native));
