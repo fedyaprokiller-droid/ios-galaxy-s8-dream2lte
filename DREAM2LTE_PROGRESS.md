@@ -1670,3 +1670,68 @@ Readings:
   rebuild, same 0143 kernel/ADT): presents would then take ~16.5 ms
   per 16.67 ms tick, so it either doubles the update rate or shows
   tearing if the compositor cannot keep up.
+
+### 0143-60hz: copy unchanged, the panel updates twice as often
+
+Same kernel, only the cmdline changed (`sweetfb_hz=60`, 498 B, otherwise
+byte-identical to 0141/0143), BOOT
+`out/BOOT-dream2lte-0143-60hz-c8-1792m.img` 16 816 144 B
+`CDFB5737695A080BAE9DEECB5159FEFC33E48B4A8D27772C4B0BAA99AECEC4BD`,
+readback exact.  Log `logs/sweetlog-0143-60hz.txt`:
+
+```
+SWEET FB: perf 300 frames 4877 MB copy 8075 us wait 8513 us 2013 MB/s
+```
+
+The copy is the same 8.1 ms; `fFlushTicks` is 1 now, so a present runs
+on every 60 Hz tick and the wait absorbs the remainder: 8.1 + 8.5 =
+16.6 ms of the 16.67 ms DECON frame.  The present path therefore
+self-locks to the panel scan rate instead of every second tick.  On the
+device this reads as a clearly smoother UI ("стало реально плавнее")
+with fewer of the old menubar artifacts, and the crash profile is
+unchanged (`locationd` loop only, one expected `PosterBoard` Metal
+abort).  Keep 60 Hz for now; 30 Hz remains the fallback if heat or
+battery becomes an issue.
+
+### What the S9+ iOS 16.5 project gives us (2026-12-11 research)
+
+`danstronics/ios-s9plus-exynos` (SM-G965F, Exynos 9810, Mali-G72,
+36 stars, pushed the same day) is a Scion/HakiOS fork with the same
+architecture as this tree.  Its claims and the parts that matter here:
+
+- **GLES works through Mesa/Panfrost** - "hardware-accelerated GLES on
+  Mali-G72, actual GPU rendering through Mesa/Panfrost".  Its Mali
+  kernel service (`core/drivers/gpu/hakios.mali.cpp`) is a rename of
+  `RedwoodMali` from `oosexgang/hakios-mt6768` (Mali-G52), and it
+  speaks **the panfrost DRM request interface** ("a program that opens
+  it speaks the interface of Linux's panfrost DRM driver"), with
+  buffers, GPU address space, job chains and an IOSurface fast path
+  (requests 0x7c-0x7f).  Only `hakios.mali.c` is SoC-specific (power,
+  clocks, MMU, register window).
+- **Metal is WIP, not shipped**: `core/docs/metal-plan.md` and
+  `core/docs/ru/metal.md` (Russian) dissect the discovery chain
+  (`IOAcceleratorES` service, `MetalPluginName`/`MetalPluginClassName`,
+  a bundle subclassing private `_MTLDevice`, `initWithAcceleratorPort:`),
+  have an AIR->NIR shader front end (`core/tools/mesa/air/`) that
+  already reaches ir3 for 321 of 456 system shader modules, and a
+  `_MTLDevice` stub bundle.  The window server is kept on the OpenGL ES
+  path: with Metal it stops on a missing `default.metallib`, and their
+  status is "sustained 60 FPS is not established".
+- **Licensing is usable**: kernel side APSL 2.0, own userland/tools MIT.
+
+Why this helps a G71 (Exynos 8895) port: G71 and G72 are the same
+Bifrost family, so Panfrost's Bifrost backend covers both; the DRM
+interface the service exposes is GPU-agnostic, so the reusable parts
+are the service, the Mesa 26 panfrost/darwin patches
+(`panfrost-darwin.patch`, `panfrost-pack-pointer.patch`,
+`mali-drmshim/`) and the AIR/Metal front end.  What cannot be copied is
+the 9810 bring-up: 8895 has its own G3D power domain, clock controller
+and SYSMMU, and the buffer path needs the same cache maintenance they
+apply (`mali_cpu_cache.h`, `CleanPoC_DcacheRegion`) so the CPU copy can
+read GPU-written surfaces.
+
+Consequence for the roadmap: GPU Stage 3 is no longer an open research
+question, it has a reference implementation; the work is a 8895
+`mali.c` bring-up plus the panfrost userspace glue, and Metal for system
+clients (the compositor, PosterBoard) sits behind their WIP, not behind
+a finished driver.
