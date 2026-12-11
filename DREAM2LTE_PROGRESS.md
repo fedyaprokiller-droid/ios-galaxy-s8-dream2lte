@@ -1624,3 +1624,13 @@ No registers are written; the picture path is identical to 0141/0142.
 The result decides the next step: a flip if surfaces are low and
 contiguous, a faster copy if the copy itself is the bottleneck, and the
 sysmmu/low-buffer question if the addresses are above 4 GiB.
+
+0143 build: run `48798520172` (dispatch, `macos-15-intel`, head
+`4721f67`) succeeded; kernel 17 097 568 B
+`BCBC5601F0E49150E086449254101242D43628271C1E1A53FC5DF3592A961BD6`,
+payload `0F45A74CBFDDD429F217385BF7875B1E94F3016A935FCA1277206DC17C718DBD`,
+BOOT 16 816 144 B
+`354E6B645F50A91A64C3CF731C06A57234258E39B9638E98183999A335EB0626`.
+The kernel strings contain `idma cand` / `copy %llu us wait`, and BOOT
+was written to `sda7` with an exact readback.  The phone sits in TWRP
+until the iOS boot for the timing/address sample.
