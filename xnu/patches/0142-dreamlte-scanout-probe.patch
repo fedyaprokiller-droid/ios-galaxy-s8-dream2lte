@@ -1,0 +1,73 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index c0426c1..e33522e 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -163,6 +163,58 @@ public:
+ 
+ OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
+ 
++#if defined(DREAMLTE)
++/*
++ * 0142 diagnostic: log the DECON/DPP state the loader handed us, so the
++ * next patch can flip the scanning IDMA channel to a compositor surface.
++ * Read-only; the loader's display_probe already read the same blocks.
++ */
++extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++
++static void
++sweet_fb_scanout_probe(uint64_t phys, uint32_t width, uint32_t height, uint32_t rowBytes)
++{
++	static const uint32_t idma_off[6] = {
++		0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 0x7000
++	};
++	vm_offset_t decon = ml_io_map(0x12860000, 0x2000);
++	vm_offset_t dpp = ml_io_map(0x128b0000, 0x8000);
++
++	if (decon == 0 || dpp == 0) {
++		IOLog("SWEET FB: scanout probe: ml_io_map failed\n");
++		return;
++	}
++	IOLog("SWEET FB: scanout probe panel 0x%llx %ux%u rb %u decon 0x%x 0x%x 0x%x\n",
++	    phys, width, height, rowBytes,
++	    *(volatile uint32_t *)(decon + 0x0),
++	    *(volatile uint32_t *)(decon + 0x60),
++	    *(volatile uint32_t *)(decon + 0x70));
++	for (uint32_t w = 0; w < 6; w++) {
++		uint32_t ctl = *(volatile uint32_t *)(decon + 0x1000 + w * 0x30);
++		uint32_t ctl1 = *(volatile uint32_t *)(decon + 0x1004 + w * 0x30);
++		if (ctl != 0 || ctl1 != 0) {
++			IOLog("SWEET FB: win %u ctl 0x%08x ctl1 0x%08x\n", w, ctl, ctl1);
++		}
++	}
++	for (uint32_t n = 0; n < 6; n++) {
++		vm_offset_t b = dpp + idma_off[n];
++		uint32_t en = *(volatile uint32_t *)(b + 0x00);
++		uint32_t in = *(volatile uint32_t *)(b + 0x08);
++		uint32_t src = *(volatile uint32_t *)(b + 0x10);
++		uint32_t off = *(volatile uint32_t *)(b + 0x14);
++		uint32_t img = *(volatile uint32_t *)(b + 0x18);
++		uint32_t blk = *(volatile uint32_t *)(b + 0x28);
++		uint32_t base = *(volatile uint32_t *)(b + 0x40);
++		if (en == 0 && base == 0 && src == 0) {
++			continue;
++		}
++		IOLog("SWEET FB: idma %u en 0x%x in 0x%x src 0x%x off 0x%x img 0x%x blk 0x%x y 0x%x%s\n",
++		    n, en, in, src, off, img, blk, base,
++		    (uint64_t)base == phys ? " SCAN" : "");
++	}
++}
++#endif
++
+ bool
+ AppleCLCD::start(IOService *provider)
+ {
+@@ -274,6 +326,9 @@ AppleCLCD::start(IOService *provider)
+ 	registerService();
+ 	IOLog("SWEET FB: AppleCLCD %ux%u stride %u at 0x%llx, default surface %u, presented as %ux%u\n",
+ 	    fWidth, fHeight, fRowBytes, fPhys, fSurface->id, fLogicalW, fLogicalH);
++#if defined(DREAMLTE)
++	sweet_fb_scanout_probe(fPhys, fWidth, fHeight, fRowBytes);
++#endif
+ 	return true;
+ }
+ 

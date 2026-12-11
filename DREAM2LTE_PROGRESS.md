@@ -1524,3 +1524,28 @@ compositor copying 1440x2960 frames while `dreamgpu` only touches registers
 and descriptors, not the render path.
 
 
+
+## 2026-12-11 - dreamgpu safety, 0142 scanout probe
+
+`dreamgpu selftest` froze the phone (no display, no adb, forced power
+cycle only).  The reset step is out of `selftest`; `dreamgpu reset` now
+refuses to run without `--force` and prints why.  The other steps
+(info, status, map, cmdpage, job prepare) are unchanged.
+
+For the zero-copy display work, patch `0142-dreamlte-scanout-probe.patch`
+adds a read-only log at `AppleCLCD::start`: DECON `0x12860000` (0x00,
+0x60, 0x70, window controls 0..5) and all six IDMA blocks
+(`0x128b1000 + n*0x1000`, `n = 5` at `0x128b7000`): `ENABLE`,
+`IN_CON`, `SRC_SIZE`, `SRC_OFFSET`, `IMG_SIZE`, `BLOCK_SIZE`,
+`IN_BASE_ADDR_Y`, with `SCAN` marked when `IN_BASE_ADDR_Y` equals the
+loader's framebuffer address.  It changes no registers.
+
+Register facts from the upstream LineageOS 19.1 DPU sources:
+
+- there is no pitch register: the DMA row stride is `SRC_SIZE.width * 4`
+  for RGBA8888, so scanning a 5888-byte compositor surface means
+  `SRC_SIZE.width = 1472`, `IMG_SIZE.width = 1440`, `SRC_OFFSET = 0`
+  (`src.w` is the visible image, `src.f_w` the buffer width);
+- `IDMA_ENABLE` bit 4 is `SFR_UPDATE_FORCE`; leaving it set across frames
+  is what produced the boot-29 artefacts, so the flip path must use the
+  DECON shadow update (`0x60`) instead.
