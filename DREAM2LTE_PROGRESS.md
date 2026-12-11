@@ -1549,3 +1549,51 @@ Register facts from the upstream LineageOS 19.1 DPU sources:
 - `IDMA_ENABLE` bit 4 is `SFR_UPDATE_FORCE`; leaving it set across frames
   is what produced the boot-29 artefacts, so the flip path must use the
   DECON shadow update (`0x60`) instead.
+
+### 0142 probe result (first 0142 boot)
+
+Kernel `48782393845` (dispatch, `macos-15-intel`, 13 min) built cleanly
+and the kernel contains the probe strings.  BOOT
+`out/BOOT-dream2lte-0142-c8-1792m.img` 16 816 144 B `7E59B843...7F9D`
+(payload `3BFD5371...97E6`) was written to `sda7` and read back exact.
+`logs/sweetlog-0142.txt` (5932 lines, flush #43) has the probe at
+AppleCLCD start:
+
+```
+SWEET FB: scanout probe panel 0xcc000000 1440x2960 rb 5760 decon 0x113 0x0 0x1281
+SWEET FB: win 0..4 ctl 0x00000300 ctl1 0
+SWEET FB: win 5 ctl 0x00000102 ctl1 0
+SWEET FB: idma 0 en 0x4 in 0x2000000 src 0xb9005a0 off 0x0 img 0xb9005a0 blk 0x0 y 0xcc000000 SCAN
+```
+
+So the loader/ABL scans out **IDMA0** (`0x128b1000`) straight from the
+panel buffer at `0xcc000000`: `SRC_SIZE = IMG_SIZE = 2960<<16 | 1440`,
+`SRC_OFFSET 0`, base 0xcc000000.  The other five IDMA blocks are zero.
+`decon 0x0 = 0x113`, `0x60 = 0` (no pending shadow update), `0x70 =
+0x1281`.  Steady state from the same log: one full-screen layer,
+`1440x2960 fmt 0x42475241 bpe 4 bpr 5888 planes 0`, alternating ids 2/3
+(double buffering), so this is the only layer zero-copy has to handle.
+
+Design facts for 0143 (Mali/DPU sources + boot-29 test):
+
+- no pitch register: stride = `SRC_SIZE.width*4`; a 5888-byte surface
+  needs `SRC_SIZE.width = 1472` with `IMG_SIZE.width = 1440` and
+  `SRC_OFFSET = 0` (`src.f_w` vs `src.w` in the Samsung driver);
+- base write + `SHADOW_REG_UPDATE_REQ = GLOBAL|0x3f` is the tested
+  latch path (boot 29 moved the picture and restored it); never set
+  `IDMA_ENABLE` bit 4 (`SFR_UPDATE_FORCE`) - that caused the artifacts;
+- surfaces come from `IOBufferMemoryDescriptor::inTaskWithOptions`
+  without `kIOMemoryPhysicallyContiguous`, so the fast path must check
+  `getPhysicalSegment` and fall back to the copy when the range spans
+  segments; `CleanPoC_DcacheRegion` (arm64 `caches_asm.s`) cleans the
+  surface before IDMA reads it.
+
+Open risk: only two compositor buffers alternate, and `SwapWait`
+(selector 6) is a no-op, so a flipped surface can be rendered again
+while the panel still scans it.  Plan: gate the flip behind
+`sweetfb_idma=1`, log contiguity, then check tearing on the device and,
+if needed, make `SwapWait` block until the flip has latched.
+
+The new `dreamgpu` (`build-gputool` 48779875867, artifact
+16520890139) is `out/gputool-16520890139/dreamgpu` 89 968 B arm64
+`6326B1F4...1F84`; it is the no-reset build.
