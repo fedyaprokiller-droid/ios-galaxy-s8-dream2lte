@@ -17,10 +17,10 @@
  * This tool does not use any private framework: it links IOKit and talks to
  * the service directly.  It is meant to be run in NewTerm:
  *
- *   dreamgpu selftest          # full safe sequence, prints PASS/FAIL
+ *   dreamgpu selftest          # info + status + map + cmdpage + job (no reset)
  *   dreamgpu info
  *   dreamgpu status
- *   dreamgpu reset             # GPU_CMD soft reset + RESET_COMPLETED poll
+ *   dreamgpu reset --force     # GPU_CMD soft reset + RESET_COMPLETED poll
  *   dreamgpu map [--dump]      # selector 4, verifies the user mapping
  *   dreamgpu cmdpage 0
  *   dreamgpu read32 0x0 8
@@ -37,6 +37,13 @@
  * not submit by default: this kernel has no GPU interrupt handler and no MMU
  * page tables, so a real start could stall the GPU with no way to recover
  * except a reboot.  --submit --force exists only for the next bring-up stage.
+ *
+ * 2026-12-11: `selftest` used to include the soft reset, and on the device it
+ * froze the whole phone (no display, no adb, only a forced power cycle).  A
+ * soft reset of a G3D domain that no firmware/MMU init has touched can wedge
+ * the AXI interconnect, and there is no bus timeout to recover.  The reset is
+ * therefore no longer part of selftest and needs an explicit --force; the
+ * quiescent commands (info/status/map/cmdpage/job prepare) stay as they were.
  */
 
 #include <errno.h>
@@ -157,11 +164,12 @@ usage(const char *argv0)
 	    "  %s power on|off         power the G3D domain explicitly\n"
 	    "  %s map [--dump]         selector 4: map the 64 KiB command buffer\n"
 	    "  %s cmdpage <n>|all      selector 6: physical address of a page\n"
-	    "  %s reset                power on, soft reset, poll RESET_COMPLETED\n"
+	    "  %s reset --force        power on, soft reset, poll RESET_COMPLETED;\n"
+	    "                          can freeze the whole phone\n"
 	    "  %s job [--submit --force]\n"
 	    "                          build a minimal SET_VALUE job descriptor;\n"
 	    "                          submission is refused unless both flags are set\n"
-	    "  %s selftest             info + status + reset + map + cmdpage + job\n"
+	    "  %s selftest             info + status + map + cmdpage + job (no reset)\n"
 	    "  %s props                IORegistry properties gpu-id / gpu-alive\n"
 	    "\n"
 	    "common options:\n"
@@ -754,8 +762,15 @@ cmd_cmdpage_all(void)
 
 
 static int
-cmd_reset(void)
+cmd_reset(int force)
 {
+	if (!force) {
+		fprintf(stderr,
+		    "dreamgpu: a soft reset of the uninitialised G3D domain can wedge the\n"
+		    "AXI interconnect and freeze the whole phone (seen 2026-12-11).\n"
+		    "Pass --force only if you are ready to power-cycle the phone.\n");
+		return 1;
+	}
 	uint64_t st = power_on();
 	if (st == 0xffffffffu) {
 		return 1;
@@ -962,8 +977,6 @@ cmd_selftest(void)
 	fails += cmd_props() != 0;
 	printf("\n== status ==\n");
 	fails += cmd_status() != 0;
-	printf("\n== reset ==\n");
-	fails += cmd_reset() != 0;
 	printf("\n== map ==\n");
 	fails += cmd_map(1) != 0;
 	printf("\n== cmdpage 0/1 ==\n");
@@ -1038,7 +1051,7 @@ main(int argc, char **argv)
 	} else if (strcmp(cmd, "status") == 0) {
 		rc = cmd_status();
 	} else if (strcmp(cmd, "reset") == 0) {
-		rc = cmd_reset();
+		rc = cmd_reset(force);
 	} else if (strcmp(cmd, "map") == 0) {
 		rc = cmd_map(dump);
 	} else if (strcmp(cmd, "cmdpage") == 0) {
