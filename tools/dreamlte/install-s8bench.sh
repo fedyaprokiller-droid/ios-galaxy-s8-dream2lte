@@ -15,11 +15,13 @@
 #      IPA_DIR  destination directory name under Documents (default IPA)
 #      DISK     block device to edit (default /work/disk)
 #      RESET_PREFS  1 to delete the stuck Accessibility / text-size prefs
+#      SETUP_DONE   1 to mark the Setup assistant finished (purplebuddy)
 set -eu
 
 DISK=${DISK:-/work/disk}
 APPNAME=${APPNAME:-}
 RESET_PREFS=${RESET_PREFS:-1}
+SETUP_DONE=${SETUP_DONE:-0}
 WORK_IPA=${WORK_IPA:-}
 CLI_SRC=${CLI_SRC:-}
 CLI_NAME=${CLI_NAME:-}
@@ -28,8 +30,8 @@ IPA_DIR=${IPA_DIR:-IPA}
 MNT=/ios
 
 [ -b "$DISK" ] || { echo "S8BENCH: $DISK is not a block device"; exit 2; }
-[ -n "$APPNAME" ] || [ -n "$CLI_SRC" ] || [ -n "$IPA_COPY" ] || {
-	echo "S8BENCH: neither an app, a CLI nor an ipa copy was staged"; exit 2; }
+[ -n "$APPNAME" ] || [ -n "$CLI_SRC" ] || [ -n "$IPA_COPY" ] || [ "$SETUP_DONE" = 1 ] || {
+	echo "S8BENCH: no app, CLI, ipa copy or setup-done edit was staged"; exit 2; }
 if [ -n "$APPNAME" ]; then
 if [ -n "$WORK_IPA" ]; then
 	[ -f "$WORK_IPA" ] || { echo "S8BENCH: no ipa at $WORK_IPA"; exit 2; }
@@ -138,6 +140,44 @@ if [ -n "$CLI_SRC" ]; then
 	chown 0:0 "$BIN"
 	chmod 755 "$BIN"
 	echo "S8BENCH: installed $BIN ($(stat -c '%s bytes' "$BIN" 2>/dev/null || echo installed))"
+fi
+
+# The Setup assistant already ran on iOS, but the image was built offline, so
+# its domain has no "finished" flag.  Setup.app reads SetupDone (and the later
+# iOS 16 key SetupFinishedAllSteps) at launch; without them every boot stops at
+# hello / Apps & Data.  Rewrite the plist in place so the boot goes straight to
+# SpringBoard.  plistlib keeps an existing binary plist binary.
+if [ "$SETUP_DONE" = 1 ]; then
+	P=$MNT/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist
+	mkdir -p "$(dirname "$P")"
+	python3 - "$P" <<'PY'
+import os, plistlib, sys
+p = sys.argv[1]
+fmt, d = plistlib.FMT_BINARY, {}
+if os.path.exists(p):
+    with open(p, 'rb') as f:
+        head = f.read(8)
+    try:
+        with open(p, 'rb') as f:
+            d = plistlib.load(f)
+        if not head.startswith(b'bplist'):
+            fmt = plistlib.FMT_XML
+    except Exception as e:
+        print('S8BENCH: purplebuddy unreadable (%s), replacing' % e)
+        d = {}
+d['SetupDone'] = True
+d['SetupFinishedAllSteps'] = True
+# Truncate the existing data fork instead of os.replace(): the inode and its
+# HFS+ metadata stay, and preferences carry no protection xattr we must keep.
+with open(p, 'wb') as f:
+    plistlib.dump(d, f, fmt=fmt)
+os.chmod(p, 0o644)
+os.chown(p, 501, 501)
+print('S8BENCH: purplebuddy SetupDone/SetupFinishedAllSteps set (%s)' %
+      ('binary' if fmt == plistlib.FMT_BINARY else 'xml'))
+PY
+	chown 501:501 "$P"
+	chmod 644 "$P"
 fi
 
 # A raw .ipa kept on the device: S8Bench's Import tab lists Documents/IPA, and

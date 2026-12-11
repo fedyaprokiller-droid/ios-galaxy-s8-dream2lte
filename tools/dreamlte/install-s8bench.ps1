@@ -4,6 +4,12 @@
 #   tools\dreamlte\install-s8bench.ps1 -From E:\hakios\ios16-root.img `
 #       -Image E:\hakios\ios16-s8bench.img
 #
+# With -SetupDone and no app/CLI/IPA it only rewrites
+# /var/mobile/Library/Preferences/com.apple.purplebuddy.plist so Setup.app is
+# skipped on the next boot:
+#
+#   tools\dreamlte\install-s8bench.ps1 -Image E:\hakios\ios16-s8bench.img -SetupDone
+#
 # -From is the pristine image (never written): it is copied to -Image first, so
 # the base root stays intact. -Image is then mounted read-write inside the
 # helper VM, the app is placed in /Applications, the prefs are deleted and the
@@ -19,6 +25,7 @@ param(
 	[string]$Cli = '',
 	[string]$IpaCopy = '',
 	[string]$IpaDir = 'IPA',
+	[switch]$SetupDone,
 	[string]$Helper = 'E:\ASoftware\installer\helper\out',
 	[string]$Qemu = 'E:\ASoftware\work\qemu\qemu-system-aarch64.exe',
 	[switch]$ResetPrefs = $true,
@@ -28,7 +35,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-if (-not $Ipa -and -not $App -and -not $Cli -and -not $IpaCopy) { $Ipa = Join-Path $repo 'out\apps\S8Bench.ipa' }
+if (-not $Ipa -and -not $App -and -not $Cli -and -not $IpaCopy -and -not $SetupDone) { $Ipa = Join-Path $repo 'out\apps\S8Bench.ipa' }
 if ($Ipa) { $App = ''; if (-not $AppName) { $AppName = [IO.Path]::GetFileNameWithoutExtension($Ipa) + '.app' } }
 elseif ($App) { if (-not $AppName) { $AppName = Split-Path $App -Leaf } }
 else { $AppName = '' }
@@ -96,7 +103,7 @@ if ($IpaCopy) {
 	Copy-Item $IpaCopy (Join-Path $job 'ipa-copy.ipa')
 }
 $utf8 = New-Object System.Text.UTF8Encoding $false
-$vars = "DISK=/work/disk RESET_PREFS=$(if ($ResetPrefs) { 1 } else { 0 })"
+$vars = "DISK=/work/disk RESET_PREFS=$(if ($ResetPrefs) { 1 } else { 0 }) SETUP_DONE=$(if ($SetupDone) { 1 } else { 0 })"
 if ($AppName) { $vars = "APPNAME='$AppName' $vars" }
 if ($Ipa) { $vars += " WORK_IPA=/work/app.ipa" }
 if ($Cli) { $vars += " CLI_SRC=/work/dreamgpu CLI_NAME='$cliName'" }
@@ -144,5 +151,6 @@ $ErrorActionPreference = 'Stop'
 if (-not $KeepJob) { Remove-Item -Recurse -Force $job -ErrorAction SilentlyContinue; Remove-Item -Force $tar -ErrorAction SilentlyContinue }
 if ($null -eq $rc) { Fail 'the helper VM did not report a job exit code (see the output above)' }
 if ($rc -ne 0) { Fail "the guest job failed with exit code $rc (last message: $last)" }
-Say "done: $AppName is in /Applications and the prefs are reset"
+if ($SetupDone) { Say 'done: the Setup assistant is marked finished in purplebuddy.plist' }
+if ($AppName) { Say "done: $AppName is in /Applications and the prefs are reset" }
 Say "flash it: tools\dreamlte\chunk-manifest.py `"$Image`" manifest.json 32; tools\dreamlte\flash-chunks.ps1 -Image `"$Image`" -Manifest manifest.json"

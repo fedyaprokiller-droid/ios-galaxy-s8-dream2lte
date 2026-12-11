@@ -1428,3 +1428,31 @@ with `dreamgpu=1`, `sweetfb_hz=30`, `vm_compression_limit=1048576`.
 
 Flashed to `sda7` from TWRP (battery 55 %): the 16 818 176 B readback matched
 the SHA-256 above, `adb reboot` sent.  The next ring is `sweetlog-139`.
+
+### 0139 ring: boots to the Setup assistant (2026-12-09)
+
+`logs/sweetlog-139.txt` (3 118 lines, flush #38, battery 53 %) shows the 0139
+kernel works end to end:
+
+- `SWEET FB: canvas 1125x2436 centred at 157,262 on the 1440x2960 panel`
+  (line 80) and one `A5 PMAP: interior 4K ...` line (line 67), decoded as a
+  normal `pmap_enter_options_addr` call handled by 0138.
+- `SWEET GPU: GPU_ID 0x60a00001 = Mali-G71 (Bifrost gen1)`, L2/tiler/MMU
+  registers read, `probe complete (user client ready)`.
+- backboardd creates and swaps 1125x2436 BGRA surfaces (ids 2, 3) and
+  `SwapEnd` returns; touch events reach HID; userland runs.
+
+The earlier reading of this ring ("SpringBoard stalls before its first
+surface") was **wrong**. There are zero `SWEET SURF: SpringBoard create`
+lines because SpringBoard does not run before the Setup assistant is
+finished: Setup.app owns the display and draws hello → "Apps & Data". The
+phone reached that screen, so the desktop path is alive; the 0-SpringBoard
+counter is the expected state, not a stall. `sweetlog-136` (the old
+reference with 21 SpringBoard surfaces) was taken *after* setup had been
+completed on the earlier USERDATA.
+
+The next step is to finish Setup offline: set `SetupDone` and
+`SetupFinishedAllSteps` in
+`/var/mobile/Library/Preferences/com.apple.purplebuddy.plist`,
+then SpringBoard should draw the desktop.
+
