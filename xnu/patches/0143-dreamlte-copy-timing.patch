@@ -1,0 +1,118 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index e33522e..0b8063e 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -490,6 +490,57 @@ static uint64_t sweet_fb_swap_count;
+ static uint64_t sweet_fb_win_frames;
+ static uint64_t sweet_fb_win_bytes;
+ static uint64_t sweet_fb_win_ns;
++static uint64_t sweet_fb_win_wait_ns;
++
++/*
++ * 0143: zero-copy candidate check.  DECON IDMA0 scans the panel buffer at
++ * 0xcc000000, a low firmware carve-out.  The compositor's surfaces are
++ * IOBufferMemoryDescriptor allocations in the 0x880000000 kernel bank and
++ * IDMA's base register is 32-bit, so a surface is directly usable only when
++ * its physical address and the whole frame fit below 4 GiB and are
++ * physically contiguous.  Log each new candidate surface once.
++ */
++static bool
++sweet_fb_idma_candidate(SweetSurface *s)
++{
++	static uint32_t seen[8];
++	IOBufferMemoryDescriptor *buf;
++	uint64_t need;
++	addr64_t phys;
++	IOByteCount seg = 0;
++	bool logged = false;
++
++	for (unsigned i = 0; i < 8; i++) {
++		if (seen[i] == s->id) {
++			return false;
++		}
++	}
++	for (unsigned i = 0; i < 8; i++) {
++		if (seen[i] == 0) {
++			seen[i] = s->id;
++			logged = true;
++			break;
++		}
++	}
++	if (!logged) {
++		return false;
++	}
++
++	buf = OSDynamicCast(IOBufferMemoryDescriptor, s->memory);
++	if (buf == NULL) {
++		IOLog("SWEET FB: idma cand id %u: not IOBMD\n", s->id);
++		return false;
++	}
++	need = (uint64_t)s->offset + (uint64_t)(s->height - 1) * s->bytesPerRow +
++	    (uint64_t)s->width * 4;
++	phys = buf->getPhysicalSegment((off_t)s->offset, &seg, 0);
++	IOLog("SWEET FB: idma cand id %u %ux%u bpr %u phys 0x%llx seg %llu need %llu low4g %u\n",
++	    s->id, s->width, s->height, s->bytesPerRow, (unsigned long long)phys,
++	    (unsigned long long)seg, (unsigned long long)(need - s->offset),
++	    (uint32_t)(phys != 0 && phys <= 0xffffffffULL &&
++	    phys + seg >= need && phys + seg <= 0x100000000ULL));
++	return true;
++}
+ 
+ /* Copy each enabled layer's surface into the panel memory (no scaling). */
+ /*
+@@ -525,15 +576,18 @@ void
+ AppleCLCD::present(const uint8_t *rec)
+ {
+ 	uint32_t mask = get32(rec, 0x104);
+-	uint64_t copyStart = mach_absolute_time();
+ 	uint64_t copied = 0;
+ 	IOLockLock(fPresentLock);
++	uint64_t waitStart = mach_absolute_time();
+ #if defined(DREAMLTE)
+ 	if (!sweet_fb_nowait) {
+ 		sweet_fb_wait_frame_done();
+ 	}
+ #endif
++	uint64_t copyStart = mach_absolute_time();
++	uint64_t waitNs = 0;
+ 
++	absolutetime_to_nanoseconds(copyStart - waitStart, &waitNs);
+ 
+ 	if (!fConsolePaused) {
+ 		fConsolePaused = true;
+@@ -643,6 +697,13 @@ AppleCLCD::present(const uint8_t *rec)
+ 		 * chroma over the desktop.
+ 		 */
+ 		if (src != 0 && bpe == 4 && s->planeCount <= 1) {
++			uint32_t lm = mask & 0xf;
++
++			if (lm != 0 && (lm & (lm - 1)) == 0 &&
++			    sx == 0 && sy == 0 && dx == 0 && dy == 0 &&
++			    w == (int32_t)fWidth && h == (int32_t)fHeight) {
++				(void)sweet_fb_idma_candidate(s);
++			}
+ 			for (int32_t y = 0; y < h; y++) {
+ 				uint8_t *drow = (uint8_t *)(fPixels + (uint64_t)(dy + y) * fRowBytes + (uint64_t)dx * 4);
+ 				const uint8_t *srow = (const uint8_t *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4);
+@@ -667,16 +728,19 @@ AppleCLCD::present(const uint8_t *rec)
+ 		sweet_fb_win_frames++;
+ 		sweet_fb_win_bytes += copied;
+ 		sweet_fb_win_ns += dt;
++		sweet_fb_win_wait_ns += waitNs;
+ 		if (sweet_fb_win_frames >= 300) {
+ 			uint64_t mbps = sweet_fb_win_ns != 0 ?
+ 			    (sweet_fb_win_bytes / 1048576) * 1000000000ULL / sweet_fb_win_ns : 0;
+ 
+-			IOLog("SWEET FB: perf %llu frames %llu MB %llu us/frame %llu MB/s\n",
++			IOLog("SWEET FB: perf %llu frames %llu MB copy %llu us wait %llu us %llu MB/s\n",
+ 			    sweet_fb_win_frames, sweet_fb_win_bytes / 1048576,
+-			    sweet_fb_win_ns / sweet_fb_win_frames / 1000, mbps);
++			    sweet_fb_win_ns / sweet_fb_win_frames / 1000,
++			    sweet_fb_win_wait_ns / sweet_fb_win_frames / 1000, mbps);
+ 			sweet_fb_win_frames = 0;
+ 			sweet_fb_win_bytes = 0;
+ 			sweet_fb_win_ns = 0;
++			sweet_fb_win_wait_ns = 0;
+ 		}
+ 	}
+ 	IOLockUnlock(fPresentLock);

@@ -1597,3 +1597,30 @@ if needed, make `SwapWait` block until the flip has latched.
 The new `dreamgpu` (`build-gputool` 48779875867, artifact
 16520890139) is `out/gputool-16520890139/dreamgpu` 89 968 B arm64
 `6326B1F4...1F84`; it is the no-reset build.
+
+## 2026-12-11 - 0143: measure the copy, not the wait
+
+Before touching IDMA, two questions were open.  0134 reported `15810
+us/frame 1028 MB/s`, but `present()` starts its timer *before*
+`sweet_fb_wait_frame_done()`, so that number includes up to a 16.7 ms
+vsync wait, not just the 17 MB copy.  And the compositor surfaces are
+`IOBufferMemoryDescriptor` allocations in the kernel bank at
+`0x880000000` (the 0142 loader log shows UFS DMA at `0x883c40000`),
+while the DECON IDMA base register is 32-bit - a direct flip only
+works if a surface lands below 4 GiB and is physically contiguous.
+
+Patch `0143-dreamlte-copy-timing.patch` answers both without changing
+behaviour:
+
+- `present()` now times the frame-done wait and the copy separately and
+  prints `perf N frames M MB copy X us wait Y us Z MB/s` every 300
+  frames;
+- for a single full-screen 4-byte layer, once per surface id it logs
+  `idma cand id N WxH bpr P phys 0x... seg S need N low4g 0/1`, computed
+  with `getPhysicalSegment`, so we learn the real address and whether
+  the frame is contiguous and below 4 GiB.
+
+No registers are written; the picture path is identical to 0141/0142.
+The result decides the next step: a flip if surfaces are low and
+contiguous, a faster copy if the copy itself is the bottleneck, and the
+sysmmu/low-buffer question if the addresses are above 4 GiB.
