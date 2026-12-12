@@ -1769,3 +1769,35 @@ Facts that make the ports tractable:
 Nothing was flashed.  The 60 Hz cmdline image stays on the phone as the
 working state; the next device step (GPU milestone 3 or Wi-Fi
 milestone 2) needs a new build first.
+
+### 2026-12-12 - 0144: the first GPU job (reset, cores, AS0 identity, one job)
+
+Patch `xnu/patches/0144-dreamlte-mali-first-job.patch` adds
+`ExynosMaliGPU::maliSelfTest()`, run from `start()` only with
+`dreamgpu=1 sweetmali=1`.  It is the reference port's step 7 transplanted
+into our probe-verified 0135/0136 power path; no PLL and no `vdd_g3d`
+write (the reference's two 9810 hangs both came from touching the rail
+before the first register read):
+
+1. soft reset (`GPU_CMD`, `IRQ_RESET_COMPLETED`, hard reset fallback),
+   `COHERENCY_ENABLE = 31`, `L2_MMU_CONFIG` limits cleared - all as
+   Linux panfrost does;
+2. L2, shader cores, tiler powered on with their `PRESENT` masks and
+   each `READY` waited with a 50 ms deadline;
+3. address space 0 in **identity** mode (`AS_TRANSCFG = 2`, the value the
+   reference proved on hardware): a GPU address is the physical one, so
+   no page tables yet; `AS_MEMATTR = 0x88888888`;
+4. one `WRITE_VALUE` job on slot 1 in a 16 KB `kIOMemoryPhysicallyContiguous`
+   `IOBufferMemoryDescriptor`: header at +0, target at +0x800, value
+   `0xc0ffee01`; the page is cleaned before the job and cleaned+invalidated
+   after it (`FlushPoC_DcacheRegion`, the same `extern` declaration the
+   reference uses over `osfmk/arm64/caches_asm.s`);
+5. result: `JOB_INT_RAWSTAT`, `JS1+JS_STATUS`, `AS0+AS_FAULTSTATUS`, the
+   job's own word and the target word are logged; `ok` = the target reads
+   back `0xc0ffee01`.
+
+Every wait is bounded, so a silent GPU costs one log line per step and
+`setPower(false)` runs regardless.  Registers used (`0x13900000`, the
+MMU/AS/job-slot layout, `JS_CONFIG = (3<<8)|(3<<12)|(8<<16)`) are the
+same values the reference uses, and the job descriptor words are copied
+word for word from its proven `run_write_job`, not invented here.

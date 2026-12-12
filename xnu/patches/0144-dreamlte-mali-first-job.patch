@@ -1,0 +1,283 @@
+diff --git a/iokit/Kernel/arm/SweetMaliGPU.cpp b/iokit/Kernel/arm/SweetMaliGPU.cpp
+index 0b1af12..1180dfc 100644
+--- a/iokit/Kernel/arm/SweetMaliGPU.cpp
++++ b/iokit/Kernel/arm/SweetMaliGPU.cpp
+@@ -41,11 +41,13 @@
+ #include <IOKit/IOMemoryDescriptor.h>
+ #include <IOKit/IOBufferMemoryDescriptor.h>
+ #include <pexpert/pexpert.h>
++#include <kern/clock.h>
+ #include <sys/proc.h>
+ 
+ #if defined(DREAMLTE)
+ 
+ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++extern "C" void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);
+ 
+ #define MALI_PHYS               0x13900000
+ #define MALI_SIZE               0x5000
+@@ -75,6 +77,54 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define GPU_MMU_FEATURES        0x014
+ #define GPU_AS_PRESENT          0x018
+ #define GPU_JS_PRESENT          0x01C
++#define GPU_INT_RAWSTAT         0x020
++#define GPU_INT_CLEAR           0x024
++#define GPU_INT_MASK            0x028
++#define GPU_CMD                 0x030
++#define SHADER_PRESENT          0x100
++#define TILER_PRESENT           0x110
++#define L2_PRESENT              0x120
++#define SHADER_READY            0x140
++#define TILER_READY             0x150
++#define L2_READY                0x160
++#define SHADER_PWRON            0x180
++#define TILER_PWRON             0x190
++#define L2_PWRON                0x1A0
++#define COHERENCY_ENABLE        0x304
++#define COHERENCY_NONE          31u
++#define GPU_L2_MMU_CONFIG       0xF0C
++#define L2_MMU_LIMIT_EXTERNAL   (0xfu << 24)
++#define IRQ_RESET_COMPLETED     (1u << 8)
++#define GPU_CMD_SOFT_RESET      1u
++#define GPU_CMD_HARD_RESET      2u
++
++/* Job manager (panfrost_regs.h): interrupt words, slot 1, address space 0. */
++#define JOB_INT_RAWSTAT         0x1000
++#define JOB_INT_CLEAR           0x1004
++#define JOB_INT_MASK            0x1008
++#define JS1                     0x1880
++#define JS_STATUS               0x24
++#define JS_HEAD_NEXT_LO         0x40
++#define JS_HEAD_NEXT_HI         0x44
++#define JS_AFFINITY_NEXT_LO     0x50
++#define JS_AFFINITY_NEXT_HI     0x54
++#define JS_CONFIG_NEXT          0x58
++#define JS_COMMAND_NEXT         0x60
++#define JS_CONFIG               ((3u << 8) | (3u << 12) | (8u << 16))
++#define AS0                     0x2400
++#define AS_TRANSTAB_LO          0x00
++#define AS_TRANSTAB_HI          0x04
++#define AS_MEMATTR_LO           0x08
++#define AS_MEMATTR_HI           0x0C
++#define AS_COMMAND              0x18
++#define AS_FAULTSTATUS          0x1C
++#define AS_STATUS               0x28
++#define AS_TRANSCFG_LO          0x30
++#define AS_TRANSCFG_HI          0x34
++#define AS_ACTIVE               1u
++#define AS_TRANSCFG_IDENTITY    2u
++
++#define MALI_G71_ID             0x60a0u
+ 
+ #define MALI_CMD_BUF_SIZE       (64 * 1024)
+ 
+@@ -120,6 +170,7 @@ public:
+ 	virtual void free(void) APPLE_KEXT_OVERRIDE;
+ 
+ 	IOReturn setPower(bool on);
++	IOReturn maliSelfTest(void);
+ 	bool powered(void) const { return fPowered; }
+ 	uint32_t gpuID(void) const { return fGpuId; }
+ 	uint32_t g3dStatus(void);
+@@ -312,6 +363,182 @@ ExynosMaliGPU::commandBufferPagePhys(uint32_t page, uint32_t *length)
+ 	return (uint64_t)phys;
+ }
+ 
++/*
++ * 0144: the first GPU job, panfrost's own bring-up
++ * (drivers/gpu/drm/panfrost/panfrost_gpu.c, with the register map the
++ * S9+ port uses in hakios.mali.c): reset, no coherency, the L2, shader
++ * and tiler cores, address space 0 in identity mode, then a "write
++ * value" job on slot 1 whose result the processor reads back.  Identity
++ * mode needs no page tables: a GPU address is the physical one, and the
++ * S8's memory (0x880000000 and up) fits in the GPU's 40 physical bits.
++ *
++ * Everything is bounded by a deadline, so a job that never completes
++ * costs one log line, not the phone.  Gated behind sweetmali=1 in
++ * addition to dreamgpu=1.
++ */
++static bool
++mali_wait_us(vm_offset_t base, uint32_t off, uint32_t mask, uint32_t want, uint32_t us)
++{
++	uint64_t delay = 0, deadline;
++
++	nanoseconds_to_absolutetime((uint64_t)us * 1000ull, &delay);
++	deadline = mach_absolute_time() + delay;
++	while ((REG_RD(base, off) & mask) != want) {
++		if (mach_absolute_time() >= deadline) {
++			return (REG_RD(base, off) & mask) == want;
++		}
++	}
++	return true;
++}
++
++IOReturn
++ExynosMaliGPU::maliSelfTest(void)
++{
++	IOBufferMemoryDescriptor *job;
++	volatile uint32_t *w;
++	IOByteCount seg = 0;
++	addr64_t phys;
++	uint32_t shader, tiler, l2, mmu, asp, js, gid;
++	bool ok = false;
++
++	if (fGpu == 0 || !fPowered) {
++		return kIOReturnNotReady;
++	}
++
++	gid = REG_RD(fGpu, GPU_ID);
++	mmu = REG_RD(fGpu, GPU_MMU_FEATURES);
++	asp = REG_RD(fGpu, GPU_AS_PRESENT);
++	js = REG_RD(fGpu, GPU_JS_PRESENT);
++	shader = REG_RD(fGpu, SHADER_PRESENT);
++	tiler = REG_RD(fGpu, TILER_PRESENT);
++	l2 = REG_RD(fGpu, L2_PRESENT);
++	IOLog("SWEET GPU: mali self-test: id 0x%08x mmu 0x%08x as 0x%x js 0x%x shader 0x%x tiler 0x%x l2 0x%x\n",
++	    gid, mmu, asp, js, shader, tiler, l2);
++	if ((gid >> 16) != MALI_G71_ID) {
++		IOLog("SWEET GPU: mali: not the Mali-G71 this was written for (0x%08x)\n", gid);
++		return kIOReturnUnsupported;
++	}
++	if ((mmu & 0xffu) < 35 || ((mmu >> 8) & 0xffu) < 36) {
++		IOLog("SWEET GPU: mali: %u/%u address bits, the job page would not be reachable\n",
++		    mmu & 0xffu, (mmu >> 8) & 0xffu);
++		return kIOReturnUnsupported;
++	}
++	if (shader == 0 || tiler == 0 || l2 == 0 || !(asp & 1u) || (js & 3u) != 3u) {
++		IOLog("SWEET GPU: mali: shaders/tiler/L2/AS0/JS1 missing, not running a job\n");
++		return kIOReturnUnsupported;
++	}
++
++	/*
++	 * One physically contiguous page for the job and its target: the
++	 * header at 0, the write at 0x800.  The GPU does not look into the
++	 * processor's caches, so the page is cleaned before the job and
++	 * flushed before it is read back.
++	 */
++	job = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
++	    kIODirectionInOut | kIOMemoryPhysicallyContiguous, page_size, page_size);
++	if (job == NULL) {
++		IOLog("SWEET GPU: mali: no contiguous job page\n");
++		return kIOReturnNoMemory;
++	}
++	w = (volatile uint32_t *)job->getBytesNoCopy();
++	phys = job->getPhysicalSegment(0, &seg, 0);
++	IOLog("SWEET GPU: mali: job page phys 0x%llx kernel 0x%llx, segment %llu of %llu\n",
++	    (unsigned long long)phys, (unsigned long long)(uintptr_t)w,
++	    (unsigned long long)seg, (unsigned long long)page_size);
++	if (phys == 0 || seg < page_size) {
++		IOLog("SWEET GPU: mali: job page is not one contiguous page\n");
++		job->release();
++		return kIOReturnNoMemory;
++	}
++
++	bzero((void *)w, (size_t)page_size);
++	w[4] = (2u << 1) | 1u | (1u << 16);        /* write value, 64-bit pointers */
++	w[8] = (uint32_t)(phys + 0x800);
++	w[9] = (uint32_t)((phys + 0x800) >> 32);
++	w[10] = 6;                                /* a 32-bit immediate */
++	w[12] = 0xc0ffee01u;
++	FlushPoC_DcacheRegion((vm_offset_t)(uintptr_t)w, (size_t)page_size);
++
++	/* A reset as panfrost makes one: soft, then hard if it does not finish. */
++	REG_WR(fGpu, GPU_INT_MASK, 0);
++	REG_WR(fGpu, GPU_INT_CLEAR, IRQ_RESET_COMPLETED);
++	REG_WR(fGpu, GPU_CMD, GPU_CMD_SOFT_RESET);
++	if (!mali_wait_us(fGpu, GPU_INT_RAWSTAT, IRQ_RESET_COMPLETED,
++	    IRQ_RESET_COMPLETED, 100000)) {
++		IOLog("SWEET GPU: mali: soft reset did not finish (rawstat 0x%x), hard reset\n",
++		    REG_RD(fGpu, GPU_INT_RAWSTAT));
++		REG_WR(fGpu, GPU_CMD, GPU_CMD_HARD_RESET);
++		if (!mali_wait_us(fGpu, GPU_INT_RAWSTAT, IRQ_RESET_COMPLETED,
++		    IRQ_RESET_COMPLETED, 100000)) {
++			IOLog("SWEET GPU: mali: the GPU does not reset (rawstat 0x%x)\n",
++			    REG_RD(fGpu, GPU_INT_RAWSTAT));
++			goto out;
++		}
++	}
++	REG_WR(fGpu, GPU_INT_CLEAR, 0xffffffffu);
++	REG_WR(fGpu, COHERENCY_ENABLE, COHERENCY_NONE);
++	REG_WR(fGpu, GPU_L2_MMU_CONFIG,
++	    REG_RD(fGpu, GPU_L2_MMU_CONFIG) & ~L2_MMU_LIMIT_EXTERNAL);
++	IOLog("SWEET GPU: mali: reset, coherency 0x%x l2_mmu 0x%x jm 0x%x shader_cfg 0x%x tiler_cfg 0x%x\n",
++	    REG_RD(fGpu, COHERENCY_ENABLE), REG_RD(fGpu, GPU_L2_MMU_CONFIG),
++	    REG_RD(fGpu, 0xf00), REG_RD(fGpu, 0xf04), REG_RD(fGpu, 0xf08));
++
++	/* The cores, L2 first, as panfrost powers them. */
++	REG_WR(fGpu, L2_PWRON, l2);
++	if (!mali_wait_us(fGpu, L2_READY, l2, l2, 50000)) {
++		IOLog("SWEET GPU: mali: the L2 did not come up (ready 0x%x)\n", REG_RD(fGpu, L2_READY));
++		goto out;
++	}
++	REG_WR(fGpu, SHADER_PWRON, shader);
++	if (!mali_wait_us(fGpu, SHADER_READY, shader, shader, 50000)) {
++		IOLog("SWEET GPU: mali: the shader cores did not come up (ready 0x%x)\n",
++		    REG_RD(fGpu, SHADER_READY));
++		goto out;
++	}
++	REG_WR(fGpu, TILER_PWRON, tiler);
++	if (!mali_wait_us(fGpu, TILER_READY, tiler, tiler, 50000)) {
++		IOLog("SWEET GPU: mali: the tiler did not come up (ready 0x%x)\n", REG_RD(fGpu, TILER_READY));
++		goto out;
++	}
++	IOLog("SWEET GPU: mali: cores up: l2 0x%x shaders 0x%x tiler 0x%x\n",
++	    REG_RD(fGpu, L2_READY), REG_RD(fGpu, SHADER_READY), REG_RD(fGpu, TILER_READY));
++
++	/* Address space 0 in identity mode: no tables, a GPU address is the physical one. */
++	(void)mali_wait_us(fGpu, AS0 + AS_STATUS, AS_ACTIVE, 0, 50000);
++	REG_WR(fGpu, AS0 + AS_TRANSTAB_LO, 0);
++	REG_WR(fGpu, AS0 + AS_TRANSTAB_HI, 0);
++	REG_WR(fGpu, AS0 + AS_TRANSCFG_LO, AS_TRANSCFG_IDENTITY);
++	REG_WR(fGpu, AS0 + AS_TRANSCFG_HI, 0);
++	REG_WR(fGpu, AS0 + AS_MEMATTR_LO, 0x88888888u);
++	REG_WR(fGpu, AS0 + AS_MEMATTR_HI, 0x88888888u);
++	REG_WR(fGpu, AS0 + AS_COMMAND, 1);         /* update */
++	(void)mali_wait_us(fGpu, AS0 + AS_STATUS, AS_ACTIVE, 0, 50000);
++	IOLog("SWEET GPU: mali: AS0 identity, status 0x%x fault 0x%x\n",
++	    REG_RD(fGpu, AS0 + AS_STATUS), REG_RD(fGpu, AS0 + AS_FAULTSTATUS));
++
++	/* The smallest job: write one word at phys + 0x800. */
++	REG_WR(fGpu, JOB_INT_MASK, 0);
++	REG_WR(fGpu, JOB_INT_CLEAR, 0xffffffffu);
++	REG_WR(fGpu, JS1 + JS_HEAD_NEXT_LO, (uint32_t)phys);
++	REG_WR(fGpu, JS1 + JS_HEAD_NEXT_HI, (uint32_t)(phys >> 32));
++	REG_WR(fGpu, JS1 + JS_AFFINITY_NEXT_LO, shader);
++	REG_WR(fGpu, JS1 + JS_AFFINITY_NEXT_HI, 0);
++	REG_WR(fGpu, JS1 + JS_CONFIG_NEXT, JS_CONFIG);
++	REG_WR(fGpu, JS1 + JS_COMMAND_NEXT, 1);    /* start */
++	(void)mali_wait_us(fGpu, JOB_INT_RAWSTAT, (1u << 1) | (1u << 17), 1u << 1, 100000);
++	FlushPoC_DcacheRegion((vm_offset_t)(uintptr_t)w, (size_t)page_size);
++	ok = w[0x800 / 4] == 0xc0ffee01u;
++	IOLog("SWEET GPU: mali: job: ints 0x%x slot 0x%x fault 0x%x job 0x%x word 0x%x -- %s\n",
++	    REG_RD(fGpu, JOB_INT_RAWSTAT), REG_RD(fGpu, JS1 + JS_STATUS),
++	    REG_RD(fGpu, AS0 + AS_FAULTSTATUS), w[0], w[0x800 / 4],
++	    ok ? "the GPU ran it" : "NOT WRITTEN");
++	REG_WR(fGpu, JOB_INT_CLEAR, 0xffffffffu);
++
++out:
++	job->release();
++	return ok ? kIOReturnSuccess : kIOReturnTimeout;
++}
++
+ bool
+ ExynosMaliGPU::start(IOService *provider)
+ {
+@@ -383,6 +610,18 @@ ExynosMaliGPU::start(IOService *provider)
+ 		IOLog("SWEET GPU: power-on failed 0x%x, GPU_ID not read\n", (unsigned)kr);
+ 	}
+ 
++	/*
++	 * 0144: the first job, only when asked (sweetmali=1).  Reads the
++	 * same powered-on state the probe just left, so a failure here is
++	 * a log line and the domain is dropped below either way.
++	 */
++	int selftest = 0;
++	if (kr == kIOReturnSuccess && fPowered &&
++	    PE_parse_boot_argn("sweetmali", &selftest, sizeof(selftest)) && selftest == 1) {
++		IOReturn sr = maliSelfTest();
++		IOLog("SWEET GPU: mali self-test -> 0x%x\n", (unsigned)sr);
++	}
++
+ 	/*
+ 	 * Always leave pd-g3d off.  It is already on at boot (bootloader/PMU
+ 	 * default) and this iOS tree has no GPU consumer, so an on domain only
