@@ -1923,3 +1923,47 @@ been seen working on their own.
 
 Nothing was flashed; `0139` and the two `0143` images remain the
 rollbacks and `0143-60hz` is still what the phone boots today.
+
+### 2026-12-12 - first PCIe power-on on the phone: the link is up (x1, Gen1)
+
+TWRP test of `out/BOOT-dream2lte-0146-wifi1-...img` (log
+`logs/sweetlog-0146-wifi1.txt`, 4412 lines, boot reached SpringBoard,
+touch worked).  Three things came out of it.
+
+**1. The boot argument carried a newline.**  The cmdline files were
+written with `"wifi_pcie=1`n"` and `-NoNewline`, which leaves the
+literal 0x0A in the string: the image had `wifi_pcie=1\n`, and
+`PE_parse_boot_argn` put the raw bytes into the int, `0x0A31` = 2609.
+So the "level 1" image actually ran level 3.  `cmdline-0143-60hz.txt`
+had no trailing byte, which is why earlier images were unaffected.
+All `out/cmdline-0146-*.txt` are now trimmed and all four images were
+rebuilt from the same kernel; their cmdline ends in NUL, verified at
+offset 64059.
+
+| rebuilt image | SHA-256 |
+| --- | --- |
+| `BOOT-dream2lte-0146-wifi1-c8-1792m.img` | `01BE8604...493121` |
+| `BOOT-dream2lte-0146-wifi2-c8-1792m.img` | `21EA10E5...FF330D` |
+| `BOOT-dream2lte-0146-wifi3-c8-1792m.img` | `2D5F201C...0BCFBBC` |
+| `BOOT-dream2lte-0146-wifi3-sweetmali-c8-1792m.img` | `24788EBF...2AE33F` |
+
+**2. What S-Boot leaves.**  Before any write: PMU `0x71C` = 0 (PHY
+isolated), `0x610` = 0, SYSREG `+0x44` = 2, `+0x50` = 0x5d02, all
+three gpj1 pins function 0 inputs with pull 1, ELBI link-up 0, LTSSM
+disabled, history check 6.  So the PCIe block is **not** powered by the
+bootloader; the vendor sequence is required.
+
+**3. The vendor sequence works.**  With level 2609 (>= 3):
+pins set (CLKREQ alt-2 high pull 3 drive 3, PERST# output, WLAN_EN
+high), 100 ms, PMU `0x71C` = 1, PHY PLL = 3 (locked), MAC/PHY/PCS
+resets all 1, D state 4.  After `setup_rc` and LTSSM enable:
+**LINK UP after 1990 us, state 0x11 (L0), Gen1 x1**.  The phone then
+booted iOS normally, so nothing hung or faulted.
+
+The `core's ID ecec144d` in that line is the root complex's own DBI ID
+that we wrote, not the endpoint's: enumerating the BCM4361 needs the
+iATU config window, which is the next level.
+
+**Battery**: the boot reported 24%, 3671 mV, `external=0` (the port's
+battery driver does not see the charger yet).  Charge in TWRP or with
+the phone off before the next flashing session.

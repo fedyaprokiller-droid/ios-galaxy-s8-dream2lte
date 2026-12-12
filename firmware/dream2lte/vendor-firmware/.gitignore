@@ -1,0 +1,7 @@
+
+*.bin_b0
+*.bin
+*.blob
+*.hcd
+nvram.txt*
+!SHA256SUMS.txt
