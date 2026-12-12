@@ -257,3 +257,22 @@ the BAR sizes before and after.
   reads ELBI: link-up bit, LTSSM enable, and eight entries of the LTSSM
   history.  No register is written in either level.  Compile check is
   queued behind the 0144 kernel build.
+
+- **2026-12-12** - patch `xnu/patches/0146-dreamlte-pcie-link.patch`:
+  `wifi_pcie=3` takes the vendor driver's power-on sequence as written:
+  the five pins (CLKREQ alt-2 pull-up drive 3, PERST# output high only
+  after the core's soft reset, WLAN_EN output high, host wake as EINT
+  pull-up), 100 ms for the radio's supply, PMU `0x610` bit 5 released
+  and `0x71C` bit 0 set, the all-power-down clear (`phy+0x80=0xC0`,
+  `phy+0x29C=0x7E`), the history buffer, the core's soft reset,
+  PERST# high + 20 ms, L1 exit in hardware, the link-down reset by
+  hand, the Q-channel gating cleared, then `phy_config`: the SYSREG
+  words, MAC/PMA/PCS resets in the vendor order, the 48+156 Gen1
+  tables twice, tx amplitude and latency, the PCS timeout/L1SS word;
+  then the root complex for one lane at 2.5 GT/s (Samsung IDs, INTA,
+  class 0604, LNKCAP, LNKCTL2 target 1, the `SYSREG+0xC` lane 0 bits),
+  the LTSSM enabled and the link state polled every 10 us for 20 ms.
+  DBI accesses while unlinked are guarded with PCS `+0xEC` bit 3, as
+  `exynos_phy_check_rx_elecidle()` does.  No link: PERST# low, LTSSM
+  off, WLAN_EN low, and the 32 LTSSM history states are printed.
+  Nothing runs unless the boot arg is 3.

@@ -1862,3 +1862,33 @@ GPU job in the same boot, and if the job hangs the PCIe lines, which
 
 Nothing was flashed.  `0139`, `0143-30hz` and `0143-60hz` remain the
 rollbacks.
+
+### 2026-12-12 - 0146: the vendor's PCIe power-on and link training, one level
+
+`xnu/patches/0146-dreamlte-pcie-link.patch` extends `SweetPCIe` with
+`wifi_pcie=3`, the first code that writes the 8895 PCIe block.  The
+order is Samsung's own (`exynos_pcie_poweron` -> `_establish_link` ->
+`_assert_phy_reset` -> `pci-exynos8895_cal.c:exynos_pcie_phy_config`),
+with every register and value taken from the vendor source, not from
+the 9810 reference (whose tables are Gen2):
+
+- pins exactly as `pcie0_clkreq`, `pcie0_perst`, `cfg_wlanen` and
+  `wlan_host_wake` describe them; PERST# stays low until the core's
+  soft reset, WLAN_EN goes high 100 ms before the PHY is touched;
+- PMU `0x610` bit 5 and `0x71C` bit 0, the power-down clear at
+  `phy+0x80`/`phy+0x29C`, the history buffer, soft reset (`ELBI
+  0x1D0`), PERST# high + 20 ms, `ELBI 0xF4/0x1B8/0x2C8`;
+- the 8895 `phy_config`: SYSREG `+0x44`/`+0x50`, MAC/PMA/PCS resets
+  in the vendor order, 48 common + 156 transceiver words twice around
+  the second reset pair, PCS `0xF8/0x100/0x104/0x0C`;
+- `dw_pcie_setup_rc()` + `exynos_pcie_setup_rc()` for x1 at 2.5 GT/s,
+  Samsung vendor/device IDs, class 0604, LNKCAP, LNKCTL2 target Gen1,
+  and the `SYSREG+0xC` lane-0/bifurcation bits;
+- LTSSM enabled, the link polled every 10 us for 20 ms
+  (`MAX_TIMEOUT`); the DBI is guarded with PCS `+0xEC` bit 3 while
+  there is no link, as the vendor does; a failure puts PERST# low,
+  the LTSSM off and WLAN_EN low, then prints all 32 LTSSM states.
+
+Levels 1 and 2 still write nothing.  It is built but not flashed; the
+kernel and a `wifi_pcie=3` BOOT image are prepared when the phone
+comes back.

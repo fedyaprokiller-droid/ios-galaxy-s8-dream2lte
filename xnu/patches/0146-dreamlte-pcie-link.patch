@@ -1,0 +1,578 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index 4f9d877..18b6b90 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,6 +1,6 @@
+ /*
+- * SweetPCIe, patch 0145: a read-only look at Exynos 8895 PCIe channel 0,
+- * the one the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
++ * SweetPCIe, patches 0145 and 0146: Exynos 8895 PCIe channel 0, the one
++ * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+  * drivers/pci/host/{pci-exynos.c,pci-exynos.h,pci-exynos8895_cal.c}:
+@@ -10,7 +10,7 @@
+  *                           0x288/0x28C/0x290
+  *   PHY (PMA)   0x116D0000  48-word common + 156-word transceiver tables
+  *   PCS         0x116C0000
+- *   SYSREG     0x11420000  +0x44 and +0x50: the PCIe words
++ *   SYSREG      0x11421044  the PCIe words at +0x00 and +0x0C
+  *   DBI         0x11700000  DesignWare core (iATU at +0x900)
+  *   config      0x11BFF000
+  *   memory      0x11800000  endpoint BARs, 4 MB
+@@ -18,9 +18,10 @@
+  *   PMU        0x16480000  +0x71C bit 0: PHY out of isolation
+  *                          +0x610 bit 5: Wi-Fi wakeup mask
+  *   gpj1       0x11430000  CON +0x00 DAT +0x04 PUD +0x08 DRV +0x0C
+- *                          pin 0 CLKREQ (func 2), pin 2 PERST (func 1),
+- *                          pin 3 WLAN_EN (func 1)
+- *   gpa0       0x164B0000  pin 7 WLAN host wake (func 0xF, pull-up)
++ *                          pin 0 CLKREQ (func 2, pull 3, drive 3),
++ *                          pin 2 PERST (func 1, drive 3),
++ *                          pin 3 WLAN_EN (func 1, pull 0, drive 3)
++ *   gpa0       0x164B0000  pin 7 WLAN host wake (func 0xF, pull 1)
+  *
+  * The whole driver is gated behind wifi_pcie=N.  A normal boot never
+  * maps or touches any of these blocks.
+@@ -31,9 +32,13 @@
+  *      power-domains nor clocks), so reading them cannot stall the bus.
+  *   2  also read ELBI: link up, LTSSM enable state, the 32-entry state
+  *      history.  Still no writes.
+- *   3 and up are the next patches: pins, PHY tables, LTSSM.
++ *   3  the vendor's power-on, step for step: the pins, WLAN_EN high,
++ *      100 ms, the PHY out of isolation, the core's soft reset, PERST#
++ *      high (20 ms), the 26 MHz Gen1 PHY tables, the root complex set
++ *      up for one lane at Gen1, the LTSSM enabled and the link polled
++ *      for 20 ms.  A link that does not come up is put back (PERST#
++ *      low, LTSSM off, WLAN_EN low) and the 32 LTSSM states are shown.
+  */
+-
+ #include <pexpert/arm64/board_config.h>
+ 
+ #if defined(DREAMLTE)
+@@ -45,17 +50,19 @@
+ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ 
+ #define REG_RD(base, off)       (*(volatile uint32_t *)((base) + (off)))
++#define REG_WR(base, off, v)    (*(volatile uint32_t *)((base) + (off)) = (v))
+ 
+ #define PMU_PHYS                0x16480000
+ #define PMU_SIZE                0x1000
+ #define PMU_PHY_CONTROL         0x71C           /* + ch * 4 */
+ #define PMU_WAKEUP_MASK         0x610
+ #define PMU_PHY_CONTROL_BIT     1u
++#define PMU_WAKEUP_WIFI_BIT     5u
+ 
+ #define SYSREG_PHYS             0x11420000
+ #define SYSREG_SIZE             0x1200
+-#define SYSREG_PCIE             0x44            /* 0x11421044 */
+-#define SYSREG_PCIE_LANES       0x50            /* +0xC from there */
++#define SYSREG_PCIE             0x1044          /* 0x11421044 */
++#define SYSREG_PCIE_LANES       0x1050          /* +0xC from there */
+ 
+ #define GPJ1_PHYS               0x11430000
+ #define GPA0_PHYS               0x164B0000
+@@ -65,14 +72,58 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define PIN_PUD                 0x08
+ #define PIN_DRV                 0x0C
+ 
++#define PIN_CLKREQ              0               /* gpj1 */
++#define PIN_PERST               2               /* gpj1 */
++#define PIN_WLAN_EN             3               /* gpj1 */
++#define PIN_HOST_WAKE           7               /* gpa0 */
++
+ #define PCIE_ELBI_PHYS          0x116A0000
+ #define PCIE_ELBI_SIZE          0x1000
+-#define PCIE_APP_LTSSM_ENABLE   0x02C
+-#define PCIE_ELBI_RDLH_LINKUP   0x074
+-#define PCIE_STATE_HISTORY      0x274
+-#define PCIE_HISTORY_REG(i)     (0x138 + (i) * 4)
++#define PCIE_PHY_PHYS           0x116D0000
++#define PCIE_PHY_SIZE           0x1000
++#define PCIE_PCS_PHYS           0x116C0000
++#define PCIE_PCS_SIZE           0x1000
++#define PCIE_DBI_PHYS           0x11700000
++#define PCIE_DBI_SIZE           0x1000
++
++#define ELBI_SW_WAKE            0x018
++#define ELBI_APP_LTSSM_ENABLE   0x02C
++#define ELBI_L1_BUG_FIX         0x038
++#define ELBI_RDLH_LINKUP        0x074
++#define ELBI_PM_DSTATE          0x088
++#define ELBI_APP_EXIT_L1_MODE   0x0F4
++#define ELBI_HISTORY_REG(i)     (0x138 + (i) * 4)
++#define ELBI_LINKDOWN_RST_SEL   0x1B8
++#define ELBI_SOFT_CORE_RESET    0x1D0
++#define ELBI_HISTORY_CHECK      0x274
++#define ELBI_PCS_G_RST          0x288
++#define ELBI_PHY_RST            0x28C
++#define ELBI_MAC_RST            0x290
++#define ELBI_QCH_SEL            0x2C8
+ #define LTSSM_STATE(v)          (((v) >> 16) & 0x3f)
+ 
++#define DBI_ID                  0x000
++#define DBI_COMMAND             0x004
++#define DBI_CLASS               0x008
++#define DBI_BAR0                0x010
++#define DBI_BAR1                0x014
++#define DBI_BUS                 0x018
++#define DBI_INTERRUPT           0x03C
++#define DBI_PM_CTRL             0x044
++#define DBI_LNKCAP              0x07C
++#define DBI_LNKCTL              0x080
++#define DBI_LNKCTL2             0x0A0
++#define DBI_PORT_LINK_CONTROL   0x710
++#define DBI_LINK_WIDTH_SPEED    0x80C
++#define DBI_MISC_CONTROL        0x8BC
++#define DBI_AUX_CLK_FREQ        0xB40
++#define DBI_L1_SUBSTATES        0xB44
++
++#define WIFI_TURNON_MS          100             /* dhd_custom_exynos.c: 200, halved here */
++#define LINK_POLLS              2000            /* of 10 us: MAX_TIMEOUT */
++#define PCI_ID_SAMSUNG          0x144d
++#define PCI_ID_EXYNOS_8895      0xecec
++
+ class SweetPCIe : public IOService {
+ 	OSDeclareDefaultStructors(SweetPCIe);
+ 
+@@ -84,16 +135,59 @@ private:
+ 	void look(int level);
+ 	void pins(void);
+ 	void link(void);
++	void bringup(void);
++	void pins_up(void);
++	void power_up(void);
++	void phy_config(void);
++	void setup_rc(void);
++	void train(void);
++	void put_back(void);
++
++	bool dbi_set(uint32_t off, uint32_t mask, uint32_t value);
++	void dbi_wr(uint32_t off, uint32_t value);
+ 
+ 	vm_offset_t fPmu;
+ 	vm_offset_t fSysreg;
+ 	vm_offset_t fPj1;
+ 	vm_offset_t fPa0;
+ 	vm_offset_t fElbi;
++	vm_offset_t fPhy;
++	vm_offset_t fPcs;
++	vm_offset_t fDbi;
++	bool fLinked;
+ };
+ 
+ OSDefineMetaClassAndStructors(SweetPCIe, IOService);
+ 
++/* The 8895 PHY tables, word for word from pci-exynos8895_cal.c
++ * (exynos_pcie_phy_config): "26MHz gen1".  The common block starts at
++ * PHY +0x00, the transceiver at PHY +0x30 * 4.  The vendor loop writes
++ * all 156 transceiver words, channel 1's included, so all 156 stay. */
++static const uint32_t pcie_phy_common[48] = {
++	0x01, 0xe1, 0x05, 0x00, 0x88, 0x88, 0x88, 0x04, 0x31, 0x45, 0x65, 0x24, 0x33, 0x08, 0xa4, 0xfc,
++	0xc6, 0x05, 0xe6, 0x80, 0x00, 0x00, 0x00, 0x00, 0x60, 0x11, 0x00, 0x90, 0x10, 0x04, 0x4e, 0x8e,
++	0xc0, 0xff, 0x9b, 0x52, 0x22, 0x73, 0x47, 0x8c, 0x40, 0x00, 0x22, 0xff, 0xff, 0xff, 0x00, 0x80,
++};
++
++static const uint32_t pcie_phy_trsv[156] = {
++	0x31, 0x40, 0x37, 0x99, 0x85, 0x00, 0xc0, 0xff, 0xff, 0x3f, 0x8c, 0xc8, 0x02, 0x01, 0x88, 0x80,
++	0x06, 0x90, 0x68, 0x66, 0x09, 0x31, 0x42, 0x44, 0xc6, 0x18, 0x03, 0x33, 0x58, 0xe7, 0x20, 0x22,
++	0x80, 0x38, 0x05, 0x85, 0x00, 0x00, 0x00, 0x7e, 0x00, 0x00, 0x55, 0x15, 0xac, 0xaa, 0x3e, 0x00,
++	0x00, 0x00, 0x00, 0x3f, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x05, 0x85, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x81, 0x40, 0x37, 0x99, 0x85, 0x00, 0xc0, 0xff, 0xff, 0x3f, 0x8c, 0xc8, 0x02, 0x01, 0x88, 0x80,
++	0x06, 0x90, 0x68, 0x66, 0x09, 0x31, 0x42, 0x44, 0xc6, 0x18, 0x03, 0x33, 0x58, 0xe7, 0x20, 0x22,
++	0x80, 0x38, 0x05, 0x85, 0x00, 0x00, 0x00, 0x7e, 0x00, 0x00, 0x55, 0x15, 0xac, 0xaa, 0x3e, 0x00,
++	0x00, 0x00, 0x00, 0x3f, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x05, 0x85, 0xff, 0x00,
++};
++
++static inline void
++set_bits(vm_offset_t base, uint32_t off, uint32_t mask, uint32_t value)
++{
++	REG_WR(base, off, (REG_RD(base, off) & ~mask) | (value & mask));
++}
++
+ static const char *
+ pin_function(uint32_t func)
+ {
+@@ -114,7 +208,7 @@ pin_function(uint32_t func)
+ /*
+  * One pin of a bank: Samsung's 8895 layout, bank_type_off in the vendor
+  * pinctrl-exynos.c: function 4 bits in CON, data 1 bit in DAT, pull 2
+- * bits in PUD, drive 2 bits in DRV, every field at pin * width.
++ * bits in PUD, drive 3 bits in DRV, every field at pin * width.
+  */
+ static void
+ pin_say(const char *bank, uint32_t pin, uint32_t con, uint32_t dat,
+@@ -126,7 +220,28 @@ pin_say(const char *bank, uint32_t pin, uint32_t con, uint32_t dat,
+ 	    bank, pin, (con >> shift) & 0xf,
+ 	    pin_function((con >> shift) & 0xf),
+ 	    ((dat >> pin) & 1u) ? "high" : "low",
+-	    (pud >> (pin * 2)) & 0x3, (drv >> (pin * 2)) & 0x3);
++	    (pud >> (pin * 2)) & 0x3, (drv >> (pin * 3)) & 0x7);
++}
++
++static void
++pin_make(vm_offset_t bank, uint32_t pin, uint32_t func,
++    bool set_pud, uint32_t pud, uint32_t drv)
++{
++	uint32_t v;
++
++	v = REG_RD(bank, PIN_DRV);
++	v = (v & ~(0x7u << (pin * 3))) | ((drv & 0x7) << (pin * 3));
++	REG_WR(bank, PIN_DRV, v);
++
++	if (set_pud) {
++		v = REG_RD(bank, PIN_PUD);
++		v = (v & ~(0x3u << (pin * 2))) | ((pud & 0x3) << (pin * 2));
++		REG_WR(bank, PIN_PUD, v);
++	}
++
++	v = REG_RD(bank, PIN_CON);
++	v = (v & ~(0xfu << (pin * 4))) | ((func & 0xf) << (pin * 4));
++	REG_WR(bank, PIN_CON, v);
+ }
+ 
+ bool
+@@ -138,7 +253,7 @@ SweetPCIe::start(IOService *provider)
+ 
+ 	int level = 0;
+ 	if (!PE_parse_boot_argn("wifi_pcie", &level, sizeof(level)) || level < 1) {
+-		IOLog("SWEET PCIE: idle (boot with wifi_pcie=1 to look, 2 to read ELBI)\n");
++		IOLog("SWEET PCIE: idle (boot with wifi_pcie=1 to look, 2 to read ELBI, 3 to bring the link up)\n");
+ 		return false;
+ 	}
+ 
+@@ -149,6 +264,9 @@ SweetPCIe::start(IOService *provider)
+ 	fPj1 = ml_io_map(GPJ1_PHYS, PIN_BANK_SIZE);
+ 	fPa0 = ml_io_map(GPA0_PHYS, PIN_BANK_SIZE);
+ 	fElbi = 0;
++	fPhy = 0;
++	fPcs = 0;
++	fDbi = 0;
+ 	if (fPmu == 0 || fSysreg == 0 || fPj1 == 0 || fPa0 == 0) {
+ 		IOLog("SWEET PCIE: mmio map failed (pmu 0x%llx sysreg 0x%llx gpj1 0x%llx gpa0 0x%llx)\n",
+ 		    (unsigned long long)fPmu, (unsigned long long)fSysreg,
+@@ -162,7 +280,19 @@ SweetPCIe::start(IOService *provider)
+ 			IOLog("SWEET PCIE: ELBI map failed, staying at level 1\n");
+ 		}
+ 	}
++	if (level >= 3) {
++		fPhy = ml_io_map(PCIE_PHY_PHYS, PCIE_PHY_SIZE);
++		fPcs = ml_io_map(PCIE_PCS_PHYS, PCIE_PCS_SIZE);
++		fDbi = ml_io_map(PCIE_DBI_PHYS, PCIE_DBI_SIZE);
++		if (fPhy == 0 || fPcs == 0 || fDbi == 0 || fElbi == 0) {
++			IOLog("SWEET PCIE: PHY/PCS/DBI map failed (phy 0x%llx pcs 0x%llx dbi 0x%llx elbi 0x%llx), not writing\n",
++			    (unsigned long long)fPhy, (unsigned long long)fPcs,
++			    (unsigned long long)fDbi, (unsigned long long)fElbi);
++			level = 2;
++		}
++	}
+ 
++	fLinked = false;
+ 	look(level);
+ 	setProperty("wifi-pcie-level", (unsigned long long)level, 32);
+ 
+@@ -174,7 +304,7 @@ SweetPCIe::start(IOService *provider)
+ void
+ SweetPCIe::stop(__unused IOService *provider)
+ {
+-	/* Nothing was written, so there is nothing to put back. */
++	/* Nothing was written when idle, so there is nothing to put back. */
+ 	IOService::stop(provider);
+ }
+ 
+@@ -190,12 +320,12 @@ SweetPCIe::pins(void)
+ 
+ 	IOLog("SWEET PCIE: gpj1 con 0x%08x dat 0x%08x pud 0x%08x drv 0x%08x\n",
+ 	    con, dat, pud, drv);
+-	pin_say("gpj1", 0, con, dat, pud, drv);   /* CLKREQ */
+-	pin_say("gpj1", 2, con, dat, pud, drv);   /* PERST */
+-	pin_say("gpj1", 3, con, dat, pud, drv);   /* WLAN_EN */
++	pin_say("gpj1", PIN_CLKREQ, con, dat, pud, drv);
++	pin_say("gpj1", PIN_PERST, con, dat, pud, drv);
++	pin_say("gpj1", PIN_WLAN_EN, con, dat, pud, drv);
+ 
+ 	IOLog("SWEET PCIE: gpa0 con 0x%08x dat 0x%08x\n", act, adat);
+-	pin_say("gpa0", 7, act, adat, REG_RD(fPa0, PIN_PUD), REG_RD(fPa0, PIN_DRV));
++	pin_say("gpa0", PIN_HOST_WAKE, act, adat, REG_RD(fPa0, PIN_PUD), REG_RD(fPa0, PIN_DRV));
+ }
+ 
+ void
+@@ -204,13 +334,13 @@ SweetPCIe::link(void)
+ 	uint32_t up, en, hist[8];
+ 	bool upbit;
+ 
+-	up = REG_RD(fElbi, PCIE_ELBI_RDLH_LINKUP);
+-	en = REG_RD(fElbi, PCIE_APP_LTSSM_ENABLE);
++	up = REG_RD(fElbi, ELBI_RDLH_LINKUP);
++	en = REG_RD(fElbi, ELBI_APP_LTSSM_ENABLE);
+ 	upbit = (up & 1u) != 0;
+ 	IOLog("SWEET PCIE: elbi linkup 0x%08x (%s), ltssm_enable 0x%08x, history_check 0x%08x\n",
+-	    up, upbit ? "link is up" : "no link", en, REG_RD(fElbi, PCIE_STATE_HISTORY));
++	    up, upbit ? "link is up" : "no link", en, REG_RD(fElbi, ELBI_HISTORY_CHECK));
+ 	for (unsigned i = 0; i < 8; i++) {
+-		hist[i] = REG_RD(fElbi, PCIE_HISTORY_REG(i));
++		hist[i] = REG_RD(fElbi, ELBI_HISTORY_REG(i));
+ 	}
+ 	IOLog("SWEET PCIE: ltssm history %02x %02x %02x %02x %02x %02x %02x %02x\n",
+ 	    LTSSM_STATE(hist[0]), LTSSM_STATE(hist[1]), LTSSM_STATE(hist[2]),
+@@ -236,6 +366,258 @@ SweetPCIe::look(int level)
+ 	if (level >= 2 && fElbi != 0) {
+ 		link();
+ 	}
++
++	if (level >= 3) {
++		bringup();
++	}
++}
++
++/* ---- level 3: the vendor's power-on sequence ---------------------------------- */
++
++void
++SweetPCIe::pins_up(void)
++{
++	uint32_t dat;
++
++	IOLog("SWEET PCIE: 3: the pins: CLKREQ gpj1-0 func 2, PERST# gpj1-2 output low, WLAN_EN gpj1-3 output high\n");
++
++	/* level first, then the function, as gpio_direction_output() does */
++	dat = REG_RD(fPj1, PIN_DAT);
++	dat &= ~(1u << PIN_PERST);
++	dat |= 1u << PIN_WLAN_EN;
++	REG_WR(fPj1, PIN_DAT, dat);
++
++	pin_make(fPj1, PIN_CLKREQ, 2, true, 3, 3);
++	pin_make(fPj1, PIN_PERST, 1, false, 0, 3);
++	pin_make(fPj1, PIN_WLAN_EN, 1, true, 0, 3);
++	pin_make(fPa0, PIN_HOST_WAKE, 0xf, true, 1, 0);
++
++	pins();
++	IOLog("SWEET PCIE: 3: WLAN_EN high, waiting %u ms for the radio's supply\n", WIFI_TURNON_MS);
++	IOSleep(WIFI_TURNON_MS);
++}
++
++void
++SweetPCIe::phy_config(void)
++{
++	uint32_t v;
++
++	IOLog("SWEET PCIE: 3: SYSREG_FSYS1, the PCS g_rst, the PHY tables (26 MHz Gen1), the MAC and PHY resets\n");
++
++	/* SYSREG_FSYS1: channel 0's words, exactly as the vendor writes them */
++	set_bits(fSysreg, SYSREG_PCIE, 1u << 1, 0);
++	v = REG_RD(fSysreg, SYSREG_PCIE_LANES);
++	v = (v & ~(0xfu << 4) & ~(0xfu << 2)) | (0x3u << 2);
++	v &= ~(1u << 1);
++	REG_WR(fSysreg, SYSREG_PCIE_LANES, v);
++
++	/* PCIE_MAC_RST, PCIE_PHY PCS&PMA reset, pcs_g_rst: 1 0 1 */
++	REG_WR(fElbi, ELBI_MAC_RST, 0);
++	IODelay(10);
++	REG_WR(fElbi, ELBI_PHY_RST, 0);
++	IODelay(10);
++	REG_WR(fElbi, ELBI_PCS_G_RST, 1);
++	IODelay(10);
++	REG_WR(fElbi, ELBI_PCS_G_RST, 0);
++	IODelay(10);
++	REG_WR(fElbi, ELBI_PCS_G_RST, 1);
++	IODelay(10);
++
++	for (unsigned i = 0; i < 48; i++) {
++		REG_WR(fPhy, i * 4, pcie_phy_common[i]);
++	}
++	for (unsigned i = 0; i < 156; i++) {
++		REG_WR(fPhy, (0x30 + i) * 4, pcie_phy_trsv[i]);
++	}
++
++	REG_WR(fPhy, 0x5C * 4, 0x14);           /* tx amplitude */
++	REG_WR(fPcs, 0xF8, 0x70);               /* tx latency */
++	REG_WR(fPcs, 0x100, 0x87);              /* the PCS's reference clock out */
++	REG_WR(fPcs, 0x104, 0x50);
++	v = REG_RD(fPcs, 0x0C);                 /* PRGM_TIMEOUT_L1SS_VAL */
++	v = (v & ~(1u << 1)) | (1u << 4);
++	REG_WR(fPcs, 0x0C, v);
++
++	REG_WR(fElbi, ELBI_MAC_RST, 1);
++	IODelay(10);
++	REG_WR(fElbi, ELBI_PHY_RST, 1);
++	IODelay(10);
++
++	/* the vendor writes the tables a second time after the resets */
++	for (unsigned i = 0; i < 48; i++) {
++		REG_WR(fPhy, i * 4, pcie_phy_common[i]);
++	}
++	for (unsigned i = 0; i < 156; i++) {
++		REG_WR(fPhy, (0x30 + i) * 4, pcie_phy_trsv[i]);
++	}
++
++	IOLog("SWEET PCIE: 3: PHY PLL %x (bits 1:0 set: locked), MAC_RST %x PHY_RST %x PCS_G_RST %x\n",
++	    REG_RD(fPhy, 0xBC) & 3, REG_RD(fElbi, ELBI_MAC_RST),
++	    REG_RD(fElbi, ELBI_PHY_RST), REG_RD(fElbi, ELBI_PCS_G_RST));
++}
++
++/*
++ * The 8895 guards the DBI while there is no link with PCS +0xEC bit 3,
++ * exynos_phy_check_rx_elecidle() in the vendor driver: the receiver's
++ * electrical idle is ignored for the duration of the access.
++ */
++void
++SweetPCIe::dbi_wr(uint32_t off, uint32_t value)
++{
++	if (!fLinked) {
++		set_bits(fPcs, 0xEC, 1u << 3, 1u << 3);
++	}
++	REG_WR(fDbi, off, value);
++	if (!fLinked) {
++		set_bits(fPcs, 0xEC, 1u << 3, 0);
++	}
++}
++
++bool
++SweetPCIe::dbi_set(uint32_t off, uint32_t mask, uint32_t value)
++{
++	uint32_t v;
++
++	if (!fLinked) {
++		set_bits(fPcs, 0xEC, 1u << 3, 1u << 3);
++	}
++	v = REG_RD(fDbi, off);
++	v = (v & ~mask) | (value & mask);
++	REG_WR(fDbi, off, v);
++	if (!fLinked) {
++		set_bits(fPcs, 0xEC, 1u << 3, 0);
++	}
++	return true;
++}
++
++/* dw_pcie_setup_rc() then exynos_pcie_setup_rc(): one lane, Gen1 */
++void
++SweetPCIe::setup_rc(void)
++{
++	IOLog("SWEET PCIE: 3: the root complex: one lane, 2.5 GT/s, the Samsung IDs\n");
++
++	dbi_wr(DBI_MISC_CONTROL, 1);                    /* read-only registers writable */
++	dbi_wr(DBI_ID, PCI_ID_SAMSUNG | (PCI_ID_EXYNOS_8895 << 16));
++	dbi_set(DBI_PORT_LINK_CONTROL, 0x3fu << 16, 1u << 16);
++	dbi_set(DBI_LINK_WIDTH_SPEED, 0x1fu << 8, 1u << 8);
++	dbi_wr(DBI_BAR0, 0x4);
++	dbi_wr(DBI_BAR1, 0);
++	dbi_set(DBI_INTERRUPT, 0xff00, 0x0100);         /* INTA */
++	dbi_set(DBI_BUS, 0x00ffffff, 0x00ff0100);       /* primary 0, secondary 1, subordinate 0xff */
++	dbi_set(DBI_COMMAND, 0xffff, 0x0107);
++	dbi_wr(DBI_BAR0, 0);
++	dbi_set(DBI_CLASS, 0xffff0000u, 0x0604u << 16); /* a PCI-to-PCI bridge */
++	dbi_set(DBI_LINK_WIDTH_SPEED, 1u << 17, 1u << 17);      /* speed change */
++
++	dbi_set(DBI_LNKCAP, 0x38000 | 0x3f0 | 0xf, (0x7u << 15) | (1u << 4) | 2);
++	dbi_wr(DBI_AUX_CLK_FREQ, 0x1A);                 /* 26 MHz */
++	dbi_wr(DBI_L1_SUBSTATES, 0xEA);
++	dbi_wr(DBI_PM_CTRL, 0);
++	dbi_set(DBI_LNKCTL, 1u << 5, 1u << 5);          /* retrain */
++	dbi_set(DBI_LNKCTL2, 0xf, 1);                   /* target 2.5 GT/s */
++
++	/* PCIE_WIFI0_PCIE_PHY_CONTROL (SYSREG +0xC): lane 0 on, no bifurcation */
++	set_bits(fSysreg, SYSREG_PCIE_LANES, 1u << 16, 0);
++	set_bits(fSysreg, SYSREG_PCIE_LANES, (1u << 14) | (1u << 12),
++	    (1u << 14) | (1u << 12));
++}
++
++void
++SweetPCIe::power_up(void)
++{
++	uint32_t v;
++
++	IOLog("SWEET PCIE: 3: the radio's wake-up mask released, the PHY out of isolation, the core's soft reset\n");
++	set_bits(fPmu, PMU_WAKEUP_MASK, 1u << PMU_WAKEUP_WIFI_BIT, 0);
++	set_bits(fPmu, PMU_PHY_CONTROL, PMU_PHY_CONTROL_BIT, PMU_PHY_CONTROL_BIT);
++	IOLog("SWEET PCIE: 3: pmu phy_control 0x%08x, wakeup_mask 0x%08x\n",
++	    REG_RD(fPmu, PMU_PHY_CONTROL), REG_RD(fPmu, PMU_WAKEUP_MASK));
++
++	/* exynos_phy_all_pwrdn_clear(), channel 0 */
++	REG_WR(fPhy, 0x20 * 4, 0xC0);
++	REG_WR(fPhy, 0xA7 * 4, 0x7E);
++
++	set_bits(fElbi, ELBI_HISTORY_CHECK, 1u << 0, 1u << 0);
++
++	REG_WR(fElbi, ELBI_SOFT_CORE_RESET, 0);
++	IODelay(20);
++	REG_WR(fElbi, ELBI_SOFT_CORE_RESET, 1);
++
++	/* #PERST high, then 20 ms as the vendor does */
++	set_bits(fPj1, PIN_DAT, 1u << PIN_PERST, 1u << PIN_PERST);
++	IOLog("SWEET PCIE: 3: PERST# high, 20 ms\n");
++	IOSleep(20);
++
++	set_bits(fElbi, ELBI_APP_EXIT_L1_MODE, 0x11, 0x11);
++	REG_WR(fElbi, ELBI_LINKDOWN_RST_SEL, 1u << 1);
++	set_bits(fElbi, ELBI_QCH_SEL, 0xfff, 0);
++
++	phy_config();
++
++	REG_WR(fElbi, ELBI_SW_WAKE, REG_RD(fElbi, ELBI_SW_WAKE) & ~(1u << 1));
++	REG_WR(fElbi, ELBI_L1_BUG_FIX, 1);
++	v = REG_RD(fElbi, ELBI_QCH_SEL);
++	IOLog("SWEET PCIE: 3: Q-channel select 0x%08x, D state %x, link state 0x%08x\n",
++	    v, REG_RD(fElbi, ELBI_PM_DSTATE) & 7, REG_RD(fElbi, ELBI_RDLH_LINKUP));
++}
++
++void
++SweetPCIe::put_back(void)
++{
++	IOLog("SWEET PCIE: 3: no link: PERST# low, LTSSM off, WLAN_EN low\n");
++	set_bits(fPj1, PIN_DAT, 1u << PIN_PERST, 0);
++	REG_WR(fElbi, ELBI_APP_LTSSM_ENABLE, 0);
++	set_bits(fPj1, PIN_DAT, 1u << PIN_WLAN_EN, 0);
++}
++
++void
++SweetPCIe::train(void)
++{
++	uint32_t v = 0;
++	unsigned i;
++
++	IOLog("SWEET PCIE: 3: LTSSM enabled, polling the link state for 20 ms\n");
++	REG_WR(fElbi, ELBI_APP_LTSSM_ENABLE, 1);
++	for (i = 0; i < LINK_POLLS; i++) {
++		v = REG_RD(fElbi, ELBI_RDLH_LINKUP) & 0x1f;
++		if (v >= 0x0d && v <= 0x14) {
++			fLinked = true;
++			break;
++		}
++		IODelay(10);
++	}
++
++	if (!fLinked) {
++		IOLog("SWEET PCIE: 3: NO LINK after 20 ms, state 0x%08x; the LTSSM's last states, oldest first:\n",
++		    REG_RD(fElbi, ELBI_RDLH_LINKUP));
++		for (int n = 31; n >= 0; n -= 8) {
++			uint32_t h[8];
++			for (unsigned k = 0; k < 8; k++) {
++				h[k] = REG_RD(fElbi, ELBI_HISTORY_REG(n - k));
++			}
++			IOLog("SWEET PCIE: 3: history %02x %02x %02x %02x %02x %02x %02x %02x\n",
++			    LTSSM_STATE(h[0]), LTSSM_STATE(h[1]), LTSSM_STATE(h[2]),
++			    LTSSM_STATE(h[3]), LTSSM_STATE(h[4]), LTSSM_STATE(h[5]),
++			    LTSSM_STATE(h[6]), LTSSM_STATE(h[7]));
++		}
++		put_back();
++		return;
++	}
++
++	v = REG_RD(fDbi, DBI_LNKCTL) >> 16;
++	IOLog("SWEET PCIE: 3: LINK UP after %u us (state %x): Gen%u x%u, the core's ID %08x\n",
++	    10 * i, REG_RD(fElbi, ELBI_RDLH_LINKUP) & 0x1f, v & 0xf, (v >> 4) & 0x3f,
++	    REG_RD(fDbi, DBI_ID));
++	REG_WR(fElbi, 0x000, REG_RD(fElbi, 0x000));      /* what is pending, cleared */
++}
++
++void
++SweetPCIe::bringup(void)
++{
++	pins_up();
++	power_up();
++	setup_rc();
++	train();
+ }
+ 
+ #endif /* DREAMLTE */
