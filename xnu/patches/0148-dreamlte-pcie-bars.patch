@@ -1,5 +1,5 @@
 diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
-index 4cd4cb7..0dfcd66 100644
+index 4cd4cb7..bc92a96 100644
 --- a/iokit/Kernel/arm/SweetPCIe.cpp
 +++ b/iokit/Kernel/arm/SweetPCIe.cpp
 @@ -1,5 +1,5 @@
@@ -38,7 +38,15 @@ index 4cd4cb7..0dfcd66 100644
  #define DBI_INTERRUPT           0x03C
  #define DBI_PM_CTRL             0x044
  #define DBI_LNKCAP              0x07C
-@@ -163,12 +171,14 @@ private:
+@@ -136,6 +144,7 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define DBI_ATU_LOWER_TARGET    0x918
+ #define DBI_ATU_UPPER_TARGET    0x91C
+ #define ATU_ENABLE              (1u << 31)
++#define ATU_TYPE_MEM            0
+ #define ATU_TYPE_CFG0           4
+ 
+ #define WIFI_TURNON_MS          100             /* dhd_custom_exynos.c: 200, halved here */
+@@ -163,12 +172,14 @@ private:
  	void train(void);
  	void put_back(void);
  	void endpoint(void);
@@ -53,7 +61,7 @@ index 4cd4cb7..0dfcd66 100644
  
  	vm_offset_t fPmu;
  	vm_offset_t fSysreg;
-@@ -461,6 +471,14 @@ SweetPCIe::look(int level)
+@@ -461,6 +472,14 @@ SweetPCIe::look(int level)
  			IOLog("SWEET PCIE: 4: no link, the endpoint is not readable\n");
  		}
  	}
@@ -68,7 +76,7 @@ index 4cd4cb7..0dfcd66 100644
  }
  
  /* ---- level 3: the vendor's power-on sequence ---------------------------------- */
-@@ -730,6 +748,12 @@ SweetPCIe::cfg_rd(uint32_t off)
+@@ -730,6 +749,12 @@ SweetPCIe::cfg_rd(uint32_t off)
  	return REG_RD(fCfg, off & ~3u);
  }
  
@@ -81,7 +89,7 @@ index 4cd4cb7..0dfcd66 100644
  void
  SweetPCIe::endpoint(void)
  {
-@@ -784,9 +808,9 @@ SweetPCIe::endpoint(void)
+@@ -784,9 +809,9 @@ SweetPCIe::endpoint(void)
  			if ((cap & 0xff) == 0x10) {
  				uint32_t ls = cfg_rd(at + 0x10) >> 16;
  
@@ -93,7 +101,7 @@ index 4cd4cb7..0dfcd66 100644
  			} else {
  				IOLog("SWEET PCIE: 4: cap %02x at %02x\n", cap & 0xff, at);
  			}
-@@ -797,6 +821,136 @@ SweetPCIe::endpoint(void)
+@@ -797,6 +822,136 @@ SweetPCIe::endpoint(void)
  	}
  }
  

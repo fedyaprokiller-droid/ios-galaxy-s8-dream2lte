@@ -2051,5 +2051,9 @@ DLLLA at 0 even while config reads complete.
 The BARs are assigned largest first, so a large BAR behind a small one
 cannot lose a whole alignment.
 
+The first CI run (48984660685) stopped on one line: `ATU_TYPE_MEM`
+was used but never defined, so `#define ATU_TYPE_MEM 0` is in the
+header now.  Nothing else in SweetPCIe.cpp drew a diagnostic.
+
 Checked locally: applies on top of 0147, byte-identical result
-(SHA-256 `3F0D2663...4F0D8A`).
+(SHA-256 `702BFFCF...6F83F8`).
