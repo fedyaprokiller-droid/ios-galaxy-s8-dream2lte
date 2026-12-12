@@ -1826,3 +1826,39 @@ mined into `refs/exynos8895`:
 
 Nothing was written and nothing was flashed; the patch is committed
 locally and its build is sent to CI after the 0144 GPU build finishes.
+
+### 2026-12-12 - 0144/0145 build, CI Deps fix, two BOOT images ready
+
+CI run `48967044727` (dispatch, `macos-15-intel`, head `fb72f2a`)
+succeeded: kernel 17 101 336 B
+`479BAF0D46C1A48C757426A0B30F84DB6E2D5F15EC74C9297AC8AFCEABC228BF`
+(+3 768 B over 0143).  Both new drivers are in the binary: the strings
+`SWEET PCIE: level`, `SWEET PCIE: gpj1`, `SWEET PCIE: idle` and
+`SWEET GPU: mali self-test` are all present, so the `DREAMLTE` blocks
+compiled and `maliSelfTest()`/`SweetPCIe` linked.
+
+The first attempt of the day (run `48961336015`) sat in the `Deps` step
+for over an hour: `brew install jq gum bash cmake ninja` with Homebrew's
+auto-update on a slow API (the same step took 19 s on 11 December).
+The step now sets `HOMEBREW_NO_AUTO_UPDATE=1`/`NO_INSTALL_CLEANUP`, skips
+packages that are already installed, turns a failed jq/gum into a
+warning, and has `timeout-minutes: 20`.  With that the step took 6 min
+and the build 15 min.
+
+Two BOOT images built locally from that kernel and the 60 Hz cmdline:
+
+| image | cmdline additions | size | SHA-256 |
+| --- | --- | --- | --- |
+| `out/BOOT-dream2lte-0145-wifi-c8-1792m.img` | `wifi_pcie=1` | 16 818 192 | `4563B439197B1D7AD9186934AF42E5667E6B3596BDD2CECBA2A2B5FA45C2E3C2` |
+| `out/BOOT-dream2lte-0145-gpujob-c8-1792m.img` | `wifi_pcie=1 sweetmali=1` | 16 818 192 | `18781C1705B4625DEE76A684DE0DCD7B7A75D6A6FA0AF78465B5C3AAACB6BC0D` |
+
+Both still carry `dreamgpu=1 sweetfb_native=1 sweetfb_hz=60`, and both
+cmdlines were verified inside the images at offset 64059.
+
+The first is the safe boot (PCIe read plus the proven GPU probe, no GPU
+job).  The second adds `sweetmali=1`; if it works it reports the first
+GPU job in the same boot, and if the job hangs the PCIe lines, which
+`SweetPCIe` logs earlier, are still in the buffer.
+
+Nothing was flashed.  `0139`, `0143-30hz` and `0143-60hz` remain the
+rollbacks.
