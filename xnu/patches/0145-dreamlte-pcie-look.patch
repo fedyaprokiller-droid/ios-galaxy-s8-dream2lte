@@ -1,0 +1,268 @@
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -84,5 +84,9 @@
+     "     'IONameMatch'     = ('samsung,dreamlte-mali', 'samsung,exynos8895-mali');"
+     "   },"
+ #endif
++    "   {"
++    "     'IOClass'         = SweetPCIe;"
++    "     'IOProviderClass' = IOResources;"
++    "   },"
+     "   {"
+     "     'IOClass'         = SweetHIDButtons;"
+diff --git a/iokit/conf/files.arm64 b/iokit/conf/files.arm64
+--- a/iokit/conf/files.arm64
++++ b/iokit/conf/files.arm64
+@@ -17,3 +17,4 @@
+ iokit/Kernel/arm/SweetMaliGPU.cpp                                optional iokitcpp
++iokit/Kernel/arm/SweetPCIe.cpp                                   optional iokitcpp
+ iokit/Kernel/arm/SweetBattery.cpp                                optional iokitcpp
+ iokit/Kernel/arm/hid/SweetHID.cpp                                optional iokitcpp
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+new file mode 100644
+index 0000000..4f9d877
+--- /dev/null
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -0,0 +1,241 @@
++/*
++ * SweetPCIe, patch 0145: a read-only look at Exynos 8895 PCIe channel 0,
++ * the one the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
++ *
++ * Everything here comes from Samsung's own driver for this SoC,
++ * drivers/pci/host/{pci-exynos.c,pci-exynos.h,pci-exynos8895_cal.c}:
++ *
++ *   ELBI        0x116A0000  LTSSM enable (0x02C), link up (0x074),
++ *                           state history (0x138 + i*4), resets
++ *                           0x288/0x28C/0x290
++ *   PHY (PMA)   0x116D0000  48-word common + 156-word transceiver tables
++ *   PCS         0x116C0000
++ *   SYSREG     0x11420000  +0x44 and +0x50: the PCIe words
++ *   DBI         0x11700000  DesignWare core (iATU at +0x900)
++ *   config      0x11BFF000
++ *   memory      0x11800000  endpoint BARs, 4 MB
++ *
++ *   PMU        0x16480000  +0x71C bit 0: PHY out of isolation
++ *                          +0x610 bit 5: Wi-Fi wakeup mask
++ *   gpj1       0x11430000  CON +0x00 DAT +0x04 PUD +0x08 DRV +0x0C
++ *                          pin 0 CLKREQ (func 2), pin 2 PERST (func 1),
++ *                          pin 3 WLAN_EN (func 1)
++ *   gpa0       0x164B0000  pin 7 WLAN host wake (func 0xF, pull-up)
++ *
++ * The whole driver is gated behind wifi_pcie=N.  A normal boot never
++ * maps or touches any of these blocks.
++ *
++ * Levels, so that no step is taken on faith:
++ *   1  read PMU, SYSREG and the pins.  These blocks have no power
++ *      domain on the 8895 (the vendor pcie0 node has neither
++ *      power-domains nor clocks), so reading them cannot stall the bus.
++ *   2  also read ELBI: link up, LTSSM enable state, the 32-entry state
++ *      history.  Still no writes.
++ *   3 and up are the next patches: pins, PHY tables, LTSSM.
++ */
++
++#include <pexpert/arm64/board_config.h>
++
++#if defined(DREAMLTE)
++
++#include <IOKit/IOService.h>
++#include <IOKit/IOLib.h>
++#include <pexpert/pexpert.h>
++
++extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++
++#define REG_RD(base, off)       (*(volatile uint32_t *)((base) + (off)))
++
++#define PMU_PHYS                0x16480000
++#define PMU_SIZE                0x1000
++#define PMU_PHY_CONTROL         0x71C           /* + ch * 4 */
++#define PMU_WAKEUP_MASK         0x610
++#define PMU_PHY_CONTROL_BIT     1u
++
++#define SYSREG_PHYS             0x11420000
++#define SYSREG_SIZE             0x1200
++#define SYSREG_PCIE             0x44            /* 0x11421044 */
++#define SYSREG_PCIE_LANES       0x50            /* +0xC from there */
++
++#define GPJ1_PHYS               0x11430000
++#define GPA0_PHYS               0x164B0000
++#define PIN_BANK_SIZE           0x40
++#define PIN_CON                 0x00
++#define PIN_DAT                 0x04
++#define PIN_PUD                 0x08
++#define PIN_DRV                 0x0C
++
++#define PCIE_ELBI_PHYS          0x116A0000
++#define PCIE_ELBI_SIZE          0x1000
++#define PCIE_APP_LTSSM_ENABLE   0x02C
++#define PCIE_ELBI_RDLH_LINKUP   0x074
++#define PCIE_STATE_HISTORY      0x274
++#define PCIE_HISTORY_REG(i)     (0x138 + (i) * 4)
++#define LTSSM_STATE(v)          (((v) >> 16) & 0x3f)
++
++class SweetPCIe : public IOService {
++	OSDeclareDefaultStructors(SweetPCIe);
++
++public:
++	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++	virtual void stop(IOService *provider) APPLE_KEXT_OVERRIDE;
++
++private:
++	void look(int level);
++	void pins(void);
++	void link(void);
++
++	vm_offset_t fPmu;
++	vm_offset_t fSysreg;
++	vm_offset_t fPj1;
++	vm_offset_t fPa0;
++	vm_offset_t fElbi;
++};
++
++OSDefineMetaClassAndStructors(SweetPCIe, IOService);
++
++static const char *
++pin_function(uint32_t func)
++{
++	switch (func) {
++	case 0:
++		return "input";
++	case 1:
++		return "output";
++	case 2:
++		return "alt-2 (controller)";
++	case 0xf:
++		return "external interrupt";
++	default:
++		return "alternate";
++	}
++}
++
++/*
++ * One pin of a bank: Samsung's 8895 layout, bank_type_off in the vendor
++ * pinctrl-exynos.c: function 4 bits in CON, data 1 bit in DAT, pull 2
++ * bits in PUD, drive 2 bits in DRV, every field at pin * width.
++ */
++static void
++pin_say(const char *bank, uint32_t pin, uint32_t con, uint32_t dat,
++    uint32_t pud, uint32_t drv)
++{
++	uint32_t shift = pin * 4;
++
++	IOLog("SWEET PCIE: %s-%u: func %u (%s), %s, pull %u, drive %u\n",
++	    bank, pin, (con >> shift) & 0xf,
++	    pin_function((con >> shift) & 0xf),
++	    ((dat >> pin) & 1u) ? "high" : "low",
++	    (pud >> (pin * 2)) & 0x3, (drv >> (pin * 2)) & 0x3);
++}
++
++bool
++SweetPCIe::start(IOService *provider)
++{
++	if (!IOService::start(provider)) {
++		return false;
++	}
++
++	int level = 0;
++	if (!PE_parse_boot_argn("wifi_pcie", &level, sizeof(level)) || level < 1) {
++		IOLog("SWEET PCIE: idle (boot with wifi_pcie=1 to look, 2 to read ELBI)\n");
++		return false;
++	}
++
++	IOLog("SWEET PCIE: level %d\n", level);
++
++	fPmu = ml_io_map(PMU_PHYS, PMU_SIZE);
++	fSysreg = ml_io_map(SYSREG_PHYS, SYSREG_SIZE);
++	fPj1 = ml_io_map(GPJ1_PHYS, PIN_BANK_SIZE);
++	fPa0 = ml_io_map(GPA0_PHYS, PIN_BANK_SIZE);
++	fElbi = 0;
++	if (fPmu == 0 || fSysreg == 0 || fPj1 == 0 || fPa0 == 0) {
++		IOLog("SWEET PCIE: mmio map failed (pmu 0x%llx sysreg 0x%llx gpj1 0x%llx gpa0 0x%llx)\n",
++		    (unsigned long long)fPmu, (unsigned long long)fSysreg,
++		    (unsigned long long)fPj1, (unsigned long long)fPa0);
++		return false;
++	}
++
++	if (level >= 2) {
++		fElbi = ml_io_map(PCIE_ELBI_PHYS, PCIE_ELBI_SIZE);
++		if (fElbi == 0) {
++			IOLog("SWEET PCIE: ELBI map failed, staying at level 1\n");
++		}
++	}
++
++	look(level);
++	setProperty("wifi-pcie-level", (unsigned long long)level, 32);
++
++	registerService();
++	IOLog("SWEET PCIE: look complete\n");
++	return true;
++}
++
++void
++SweetPCIe::stop(__unused IOService *provider)
++{
++	/* Nothing was written, so there is nothing to put back. */
++	IOService::stop(provider);
++}
++
++void
++SweetPCIe::pins(void)
++{
++	uint32_t con = REG_RD(fPj1, PIN_CON);
++	uint32_t dat = REG_RD(fPj1, PIN_DAT);
++	uint32_t pud = REG_RD(fPj1, PIN_PUD);
++	uint32_t drv = REG_RD(fPj1, PIN_DRV);
++	uint32_t act = REG_RD(fPa0, PIN_CON);
++	uint32_t adat = REG_RD(fPa0, PIN_DAT);
++
++	IOLog("SWEET PCIE: gpj1 con 0x%08x dat 0x%08x pud 0x%08x drv 0x%08x\n",
++	    con, dat, pud, drv);
++	pin_say("gpj1", 0, con, dat, pud, drv);   /* CLKREQ */
++	pin_say("gpj1", 2, con, dat, pud, drv);   /* PERST */
++	pin_say("gpj1", 3, con, dat, pud, drv);   /* WLAN_EN */
++
++	IOLog("SWEET PCIE: gpa0 con 0x%08x dat 0x%08x\n", act, adat);
++	pin_say("gpa0", 7, act, adat, REG_RD(fPa0, PIN_PUD), REG_RD(fPa0, PIN_DRV));
++}
++
++void
++SweetPCIe::link(void)
++{
++	uint32_t up, en, hist[8];
++	bool upbit;
++
++	up = REG_RD(fElbi, PCIE_ELBI_RDLH_LINKUP);
++	en = REG_RD(fElbi, PCIE_APP_LTSSM_ENABLE);
++	upbit = (up & 1u) != 0;
++	IOLog("SWEET PCIE: elbi linkup 0x%08x (%s), ltssm_enable 0x%08x, history_check 0x%08x\n",
++	    up, upbit ? "link is up" : "no link", en, REG_RD(fElbi, PCIE_STATE_HISTORY));
++	for (unsigned i = 0; i < 8; i++) {
++		hist[i] = REG_RD(fElbi, PCIE_HISTORY_REG(i));
++	}
++	IOLog("SWEET PCIE: ltssm history %02x %02x %02x %02x %02x %02x %02x %02x\n",
++	    LTSSM_STATE(hist[0]), LTSSM_STATE(hist[1]), LTSSM_STATE(hist[2]),
++	    LTSSM_STATE(hist[3]), LTSSM_STATE(hist[4]), LTSSM_STATE(hist[5]),
++	    LTSSM_STATE(hist[6]), LTSSM_STATE(hist[7]));
++}
++
++void
++SweetPCIe::look(int level)
++{
++	uint32_t control = REG_RD(fPmu, PMU_PHY_CONTROL);
++	uint32_t wakeup = REG_RD(fPmu, PMU_WAKEUP_MASK);
++	uint32_t sysreg = REG_RD(fSysreg, SYSREG_PCIE);
++	uint32_t lanes = REG_RD(fSysreg, SYSREG_PCIE_LANES);
++
++	IOLog("SWEET PCIE: pmu phy_control 0x%08x (bit 0 %s), wakeup_mask 0x%08x\n",
++	    control, (control & PMU_PHY_CONTROL_BIT) ? "set: PHY is out of isolation" :
++	    "clear: PHY is isolated", wakeup);
++	IOLog("SWEET PCIE: sysreg 0x%08x +0xC 0x%08x\n", sysreg, lanes);
++
++	pins();
++
++	if (level >= 2 && fElbi != 0) {
++		link();
++	}
++}
++
++#endif /* DREAMLTE */

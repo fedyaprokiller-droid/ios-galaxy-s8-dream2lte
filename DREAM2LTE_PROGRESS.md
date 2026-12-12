@@ -1801,3 +1801,28 @@ Every wait is bounded, so a silent GPU costs one log line per step and
 MMU/AS/job-slot layout, `JS_CONFIG = (3<<8)|(3<<12)|(8<<16)`) are the
 same values the reference uses, and the job descriptor words are copied
 word for word from its proven `run_write_job`, not invented here.
+
+### 2026-12-12 - 0145: read-only PCIe (Wi-Fi) look, before any write
+
+`xnu/patches/0145-dreamlte-pcie-look.patch` adds `SweetPCIe`, an
+`IOResources` service (so no ADT node is needed, like the button
+driver), gated behind `wifi_pcie=N`; a normal boot never maps the
+blocks.  The values it prints come from Samsung's own 8895 driver
+(`pci-exynos.c`, `pci-exynos.h`, `pci-exynos8895_cal.c`), which was
+mined into `refs/exynos8895`:
+
+- `PCIE_PHY_CONTROL` is PMU `+0x71C` bit 0 - **the same offset the S9+
+  reference uses**, only our PMU base is `0x16480000`;
+- the vendor `pcie0` node has neither `power-domains` nor `clocks`, so
+  PMU, SYSREG_FSYS1 and the pin controllers are safe to read even when
+  the PHY is isolated - which is exactly what level 1 does;
+- level 2 adds ELBI reads (link-up `0x074`, LTSSM enable `0x02C`,
+  eight LTSSM history entries) and still writes nothing;
+- the pin layout is the vendor's `bank_type_off`: function 4 bits in
+  CON, data 1 bit in DAT, pull 2 bits in PUD, drive 2 bits in DRV;
+  gpj1 is the first bank of `pinctrl@11430000` (CLKREQ gpj1-0 func 2,
+  PERST gpj1-2 func 1, WLAN_EN gpj1-3 func 1), gpa0 the first of
+  `pinctrl@164B0000` (host wake gpa0-7 func 0xF).
+
+Nothing was written and nothing was flashed; the patch is committed
+locally and its build is sent to CI after the 0144 GPU build finishes.

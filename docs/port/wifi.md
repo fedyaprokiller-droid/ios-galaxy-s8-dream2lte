@@ -158,3 +158,102 @@ Linux-compat layer and tools MIT, brcmfmac comes from Linux (GPLv2 /
 dual-licensed Broadcom code) and is *linked as an object built outside
 the tree* by the reference - keep that separation for us too. Firmware
 blobs stay out of the repository.
+
+## Appendix A: the vendor 8895 driver, extracted (2026-12-12)
+
+Source: `refs/exynos8895/pci-exynos.c`, `pci-exynos.h`,
+`pci-exynos8895_cal.c` (all from
+`exynos8895/android_kernel_samsung_universal8895`, lineage-19.1).  These
+are the values our port must use; the reference port guessed the 9810
+equivalents.
+
+### PMU, and the happy surprise
+
+`pci-exynos.h` defines `PCIE_PHY_CONTROL 0x071C`,
+`PCIE_PHY_CONTROL_MASK 0x1`, applied per channel as
+`PCIE_PHY_CONTROL + ch * 4` through the PMU regmap: **the same `0x71C`
+offset the S9+ reference uses**, only our PMU base is `0x16480000`
+instead of `0x14060000`.  So "PHY out of isolation/power-down" is one
+read-modify-write at `0x1648071C`, bit 0 = 1, for channel 0.
+
+`WAKEUP_MASK 0x610`, bit `5 + ch` (`WAKEUP_MASK_PCIE_WIFI`), is the
+host-wakeup mask, cleared before power-on and set after power-off.
+
+### ELBI (0x116A0000) registers we will use
+
+| offset | name | use |
+| --- | --- | --- |
+| `0x000` | `PCIE_IRQ_PULSE` | INTx latch (INTA..INTD in bits 0/2/4/6) |
+| `0x02C` | `PCIE_APP_LTSSM_ENABLE` | 1 = train the link |
+| `0x074` | `PCIE_ELBI_RDLH_LINKUP` | link-up bit |
+| `0x138 + i*4` | `PCIE_HISTORY_REG(i)` | 32-entry LTSSM history, `LTSSM_STATE = (v >> 16) & 0x3f` |
+| `0x274` | `PCIE_STATE_HISTORY_CHECK` | bit 0 enable, bit 1 clear |
+| `0x288` | `pcs_g_rst` | PCS reset, pulsed 1-0-1 |
+| `0x28C` | PHY PCS/PMA(CMN) reset | 0 then 1 around the tables |
+| `0x290` | PCIe MAC reset | 0 then 1 around the tables |
+
+### SYSREG (0x11421044, via `sysreg_fsys1_controller` 0x11420000)
+
+The vendor `exynos_pcie_phy_config()` starts with:
+
+```
+writel(readl(sysreg) & ~(1 << 1), sysreg);                       /* +0x00 */
+writel((((readl(sysreg + 0xC) & ~(0xF << 4)) & ~(0xF << 2)) | (3 << 2)) & ~(1 << 1), sysreg + 0xC);
+```
+
+i.e. `+0x00` bit 1 cleared and `+0x0C` bits [5:2] = 0b0011 with bit 1
+cleared: channel 0, one lane, PCS reference from the PHY.
+
+### The PHY: Gen1 at 26 MHz, with the vendor's tables
+
+`pci-exynos8895_cal.c` carries the real init tables - 48 words for the
+common block (PHY `+0x00`) and 156 words for the transceiver (PHY
+`+0x30`), explicitly commented "26MHz gen1" (the S9+ reference runs
+Gen2; **do not copy its tables**).  After the tables: `phy+0x170 = 0x14`
+(tx amplitude), `pcs+0xF8 = 0x70`, `pcs+0x100 = 0x87`, `pcs+0x104 =
+0x50`, and `pcs+0x0C` bit 1 cleared / bit 4 set.  The whole file is
+105 lines of C and must be transcribed word for word.
+
+Power-down/up helpers for channel 0 use `phy+0x15C = 0xFE` and
+`phy+0x080 = 0xC1`, cleared by `phy+0x080 = 0xC0` and `phy+0x29C = 0x7E`
+- the vendor's "all power down" / "clear" pair, applied before the
+first pin touch and after the PMU isolation bit.
+
+### Clocks: nothing to do for channel 0
+
+The `pcie0` node has **no** `clocks` property and `pcie-clk-num = 0`,
+so `exynos_pcie_clock_enable()` is a no-op for our channel, and
+`exynos_100Mhz_from_socpll_off()` is `#if 0` with the comment "already
+set in bootloader".  Unlike the 9810 port we do not write CMU_FSYS1 at
+all in the first bring-up.  (Channel 1, the second slot, has
+`gate_pciewifi1`; not ours.)
+
+### Coherency is ON in the vendor tree
+
+`pcie0` has `use-cache-coherency = "true"`, and the driver calls
+`enable_cache_cohernecy(pp, 1)` at probe.  So on the S8 the ring
+descriptors can be coherent from the start; the reference's opt-in
+`wifi_pcie_coherent=1` should become the default, with the same
+`SYSREG_FSYS1 +0x700` bits it sets.
+
+### Broadcom quirks in our own vendor driver
+
+`pci-exynos8895_cal.c` ends with two fixups that exist **for our exact
+card** - `quirk_brcm_header`: BAR2 is advertised as 4 MB but is 3 MB;
+`quirk_brcm_enable`: BAR0 is rewritten to the channel's memory window
+base by hand.  Both are evidence of what the BCM4361 expects from the
+8895 root complex; our stage 2 must do the same, and stage 1 should log
+the BAR sizes before and after.
+
+## Progress log
+
+- **2026-12-12** - patch `xnu/patches/0145-dreamlte-pcie-look.patch`:
+  `SweetPCIe`, an IOKit service on `IOResources` (no ADT node needed),
+  gated behind `wifi_pcie=N`.  Level 1 maps and reads **only blocks
+  that have no power domain on this SoC** - PMU `0x71C` (PHY
+  isolation) and `0x610` (wakeup mask), SYSREG_FSYS1 `+0x44`/`+0x50`,
+  and the pin state of gpj1 (CLKREQ/PERST/WLAN_EN) and gpa0-7 (host
+  wake) - decoded into function/pull/drive/level.  Level 2 additionally
+  reads ELBI: link-up bit, LTSSM enable, and eight entries of the LTSSM
+  history.  No register is written in either level.  Compile check is
+  queued behind the 0144 kernel build.
