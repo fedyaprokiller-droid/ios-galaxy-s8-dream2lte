@@ -1,0 +1,247 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index bc92a96..aeff5f4 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * SweetPCIe, patches 0145 to 0148: Exynos 8895 PCIe channel 0, the one
++ * SweetPCIe, patches 0145 to 0149: Exynos 8895 PCIe channel 0, the one
+  * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+@@ -50,6 +50,13 @@
+  *      64-bit BAR is written with all ones to read its size, then put
+  *      back and assigned in that window, aligned.  Memory decoding and
+  *      bus mastering stay off: nothing is read from the BARs yet.
++ *   6  ... BAR0 read: memory decoding is switched on (command bit 1,
++ *      bus mastering still off) and the 32 KB at 0x11800000, where
++ *      level 5 put BAR0, is read: the PCIe2 core's registers and the
++ *      chip's backplane through the core's own CONFIGADDR/CONFIGDATA
++ *      pair (0x120/0x124): the chip common words, the chip's ID (the
++ *      BCM4361 says 0x4347 or 0x4361), and the core map.  BAR2's 4 MB
++ *      decode is the TCM window; it is not placed yet.
+  */
+ #include <pexpert/arm64/board_config.h>
+ 
+@@ -101,6 +108,23 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define PCIE_CFG_SIZE           0x1000
+ #define PCIE_MEM_PHYS           0x11800000
+ #define PCIE_MEM_SIZE           0x300000        /* 4 MB less the 1 MB that holds config */
++#define PCIE_BAR0_SIZE          0x8000          /* the chip's register window, 32 KB */
++
++/*
++ * Behind BAR0: the Broadcom PCIe2 core.  Its own registers sit at the
++ * low offsets; the chip's backplane is reached through the core's
++ * CONFIGADDR/CONFIGDATA pair, which is how brcmfmac's
++ * brcmf_pcie_buscore_read32() reads the chip (wifi/lx/brcmfmac).
++ */
++#define BRCM_BAR0_CCB_ADDR      0x120
++#define BRCM_BAR0_CCB_DATA      0x124
++#define BRCM_BAR0_INTMASK       0x024
++#define BRCM_BAR0_INTSTATUS     0x028
++#define BRCM_BAR0_MAILBOXINT    0x048
++#define BRCM_BAR0_MAILBOXMASK   0x04C
++#define BRCM_BAR0_H2D_MAILBOX   0x140
++#define BRCM_BAR0_D2H_MAILBOX   0x144
++#define BRCM_CHIPCOMMON         0x18000000u     /* the backplane's chip common core */
+ 
+ #define ELBI_SW_WAKE            0x018
+ #define ELBI_APP_LTSSM_ENABLE   0x02C
+@@ -173,6 +197,7 @@ private:
+ 	void put_back(void);
+ 	void endpoint(void);
+ 	void bars(void);
++	void bar0(void);
+ 
+ 	bool dbi_set(uint32_t off, uint32_t mask, uint32_t value);
+ 	void dbi_wr(uint32_t off, uint32_t value);
+@@ -180,6 +205,9 @@ private:
+ 	    uint64_t size, uint64_t target);
+ 	uint32_t cfg_rd(uint32_t off);
+ 	void cfg_wr(uint32_t off, uint32_t value);
++	uint32_t bar0_rd(uint32_t off);
++	void bar0_wr(uint32_t off, uint32_t value);
++	uint32_t ccb_rd(uint32_t addr);
+ 
+ 	vm_offset_t fPmu;
+ 	vm_offset_t fSysreg;
+@@ -190,7 +218,10 @@ private:
+ 	vm_offset_t fPcs;
+ 	vm_offset_t fDbi;
+ 	vm_offset_t fCfg;
++	vm_offset_t fBar0;
+ 	bool fLinked;
++	bool fBar0Placed;
++	uint32_t fBar0Base;
+ };
+ 
+ OSDefineMetaClassAndStructors(SweetPCIe, IOService);
+@@ -307,7 +338,7 @@ SweetPCIe::start(IOService *provider)
+ 
+ 	int level = 0;
+ 	if (!PE_parse_boot_argn("wifi_pcie", &level, sizeof(level)) || level < 1) {
+-		IOLog("SWEET PCIE: idle (boot with wifi_pcie=1 to look, 2 to read ELBI, 3 to bring the link up, 4 to read the endpoint)\n");
++		IOLog("SWEET PCIE: idle (boot with wifi_pcie=1 to look, 2 to read ELBI, 3 to bring the link up, 4 to read the endpoint, 5 for the BARs, 6 for BAR0 and the chip)\n");
+ 		return false;
+ 	}
+ 
+@@ -354,6 +385,7 @@ SweetPCIe::start(IOService *provider)
+ 	fPcs = 0;
+ 	fDbi = 0;
+ 	fCfg = 0;
++	fBar0 = 0;
+ 	if (fPmu == 0 || fSysreg == 0 || fPj1 == 0 || fPa0 == 0) {
+ 		IOLog("SWEET PCIE: mmio map failed (pmu 0x%llx sysreg 0x%llx gpj1 0x%llx gpa0 0x%llx)\n",
+ 		    (unsigned long long)fPmu, (unsigned long long)fSysreg,
+@@ -385,8 +417,17 @@ SweetPCIe::start(IOService *provider)
+ 			level = 3;
+ 		}
+ 	}
++	if (level >= 6) {
++		fBar0 = ml_io_map(PCIE_MEM_PHYS, PCIE_BAR0_SIZE);
++		if (fBar0 == 0) {
++			IOLog("SWEET PCIE: BAR0 window map failed, staying at level 5\n");
++			level = 5;
++		}
++	}
+ 
+ 	fLinked = false;
++	fBar0Placed = false;
++	fBar0Base = 0;
+ 	look(level);
+ 	setProperty("wifi-pcie-level", (unsigned long long)level, 32);
+ 
+@@ -480,6 +521,14 @@ SweetPCIe::look(int level)
+ 			IOLog("SWEET PCIE: 5: no link, the BARs are left alone\n");
+ 		}
+ 	}
++
++	if (level >= 6) {
++		if (fLinked) {
++			bar0();
++		} else {
++			IOLog("SWEET PCIE: 6: no link, BAR0 is not read\n");
++		}
++	}
+ }
+ 
+ /* ---- level 3: the vendor's power-on sequence ---------------------------------- */
+@@ -944,6 +993,10 @@ SweetPCIe::bars(void)
+ 		    (list[i].was & 8u) ? " prefetchable" : "",
+ 		    (unsigned long long)(size >> 10), (uint32_t)next, cfg_rd(off),
+ 		    list[i].is64 ? cfg_rd(off + 4) : 0);
++		if (list[i].index == 0 && (cfg_rd(off) & ~0xfu) == (uint32_t)next) {
++			fBar0Placed = true;
++			fBar0Base = (uint32_t)next;
++		}
+ 		next += size;
+ 	}
+ 
+@@ -952,6 +1005,107 @@ SweetPCIe::bars(void)
+ 	    (cfg_rd(0x004) & 4u) ? "on" : "off");
+ }
+ 
++/* ---- level 6: the chip through BAR0 ------------------------------------------- */
++
++uint32_t
++SweetPCIe::bar0_rd(uint32_t off)
++{
++	return REG_RD(fBar0, off);
++}
++
++void
++SweetPCIe::bar0_wr(uint32_t off, uint32_t value)
++{
++	REG_WR(fBar0, off, value);
++}
++
++/*
++ * The chip's backplane a word at a time, through the PCIe2 core's own
++ * CONFIGADDR/CONFIGDATA pair.  This is brcmfmac's
++ * brcmf_pcie_buscore_read32() (Linux's pcie.c), the way the driver
++ * asks the chip for its ID and its cores; the data word is read twice,
++ * as the driver does (the first read moves the request onto the
++ * backplane, the second returns it).
++ */
++uint32_t
++SweetPCIe::ccb_rd(uint32_t addr)
++{
++	bar0_wr(BRCM_BAR0_CCB_ADDR, addr);
++	IODelay(10);
++	(void)bar0_rd(BRCM_BAR0_CCB_DATA);
++	return bar0_rd(BRCM_BAR0_CCB_DATA);
++}
++
++/*
++ * Level 5 left BAR0 (32 KB) at 0x11800000 and memory decoding off.
++ * Turn decoding on (bus mastering stays off: the chip's firmware is not
++ * running and must not DMA), read the PCIe2 core's registers, then ask
++ * the chip itself for the chip common words through CONFIGADDR/DATA.
++ * The BCM4361's chip ID is 0x4347 or 0x4361, as Samsung's bcmdhd has
++ * it (bcmdevs_legacy.h, dhd_validate_chipid()).
++ */
++void
++SweetPCIe::bar0(void)
++{
++	uint32_t cmd, id, lo;
++
++	if (!fBar0Placed || fBar0 == 0) {
++		IOLog("SWEET PCIE: 6: BAR0 was not placed by level 5, the chip is not read\n");
++		return;
++	}
++	lo = cfg_rd(0x010);
++	if ((lo & ~0xfu) != fBar0Base) {
++		IOLog("SWEET PCIE: 6: BAR0 reads back %08x, expected %08x, not reading the chip\n",
++		    lo, fBar0Base);
++		return;
++	}
++
++	IOLog("SWEET PCIE: 6: BAR0 32 KB at %08x (config reads back %08x), memory decoding on, bus mastering off\n",
++	    fBar0Base, lo);
++	cmd = cfg_rd(0x004);
++	cfg_wr(0x004, cmd | 0x2u);
++	IODelay(1000);
++	cmd = cfg_rd(0x004);
++	IOLog("SWEET PCIE: 6: command/status %08x: memory decoding %s, bus mastering %s\n",
++	    cmd, (cmd & 2u) ? "on" : "off", (cmd & 4u) ? "on" : "off");
++	if ((cmd & 2u) == 0) {
++		IOLog("SWEET PCIE: 6: the endpoint did not take memory decoding, not reading it\n");
++		return;
++	}
++
++	IOLog("SWEET PCIE: 6: the PCIe2 core's registers, 8 words a line\n");
++	for (uint32_t off = 0; off < 0x200; off += 0x20) {
++		IOLog("SWEET PCIE: 6: %03x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
++		    off,
++		    bar0_rd(off + 0x00), bar0_rd(off + 0x04),
++		    bar0_rd(off + 0x08), bar0_rd(off + 0x0C),
++		    bar0_rd(off + 0x10), bar0_rd(off + 0x14),
++		    bar0_rd(off + 0x18), bar0_rd(off + 0x1C));
++	}
++
++	IOLog("SWEET PCIE: 6: intmask %08x intstatus %08x mailboxint %08x mailboxmask %08x\n",
++	    bar0_rd(BRCM_BAR0_INTMASK), bar0_rd(BRCM_BAR0_INTSTATUS),
++	    bar0_rd(BRCM_BAR0_MAILBOXINT), bar0_rd(BRCM_BAR0_MAILBOXMASK));
++	IOLog("SWEET PCIE: 6: ccb addr %08x data %08x, h2d %08x d2h %08x\n",
++	    bar0_rd(BRCM_BAR0_CCB_ADDR), bar0_rd(BRCM_BAR0_CCB_DATA),
++	    bar0_rd(BRCM_BAR0_H2D_MAILBOX), bar0_rd(BRCM_BAR0_D2H_MAILBOX));
++
++	id = ccb_rd(BRCM_CHIPCOMMON);
++	IOLog("SWEET PCIE: 6: CCB %08x: %08x (chip id %04x, revision %u; the BCM4361 says 4347 or 4361)\n",
++	    BRCM_CHIPCOMMON, id, id & 0xffff, (id >> 16) & 0xf);
++	for (uint32_t off = 4; off <= 0x0C; off += 4) {
++		IOLog("SWEET PCIE: 6: CCB %08x: %08x\n", BRCM_CHIPCOMMON + off,
++		    ccb_rd(BRCM_CHIPCOMMON + off));
++	}
++
++	/*
++	 * The chip's TCM is the memory behind BAR2, whose decode is 4 MB
++	 * (level 5).  That window is not placed yet, so only the aperture
++	 * is known here; the backed size is measured once it is.
++	 */
++	IOLog("SWEET PCIE: 6: TCM: BAR2's decode is 4 MB; the window is not placed, so only the aperture is known\n");
++}
++
+ void
+ SweetPCIe::bringup(void)
+ {
