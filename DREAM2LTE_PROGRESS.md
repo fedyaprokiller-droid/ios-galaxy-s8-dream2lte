@@ -1892,3 +1892,34 @@ the 9810 reference (whose tables are Gen2):
 Levels 1 and 2 still write nothing.  It is built but not flashed; the
 kernel and a `wifi_pcie=3` BOOT image are prepared when the phone
 comes back.
+
+### 2026-12-12 - 0146 build green, four PCIe test images on one kernel
+
+CI run `48970117275` (push, `macos-15`, head `012e491`) succeeded in
+about nine minutes with the fixed `Deps` step: 6 min Deps, 6 min Build.
+Kernel 17 118 184 B
+`2E42CE88AAC9E1E4274499655DCBC35B6F1655C2708A95F6E8FADB11F6726092`
+(+16 848 B over 0145).  The level-3 code is in the binary: the strings
+`SWEET PCIE: 3: the pins`, `SWEET PCIE: 3: LINK UP` and
+`SWEET PCIE: 3: NO LINK` are present.
+
+Four BOOT images were built from that one kernel, 16 836 624 B each
+(the payload grew by 16 848 B, so the 0145 images are not interchangeable
+with this kernel):
+
+| image | cmdline addition | SHA-256 |
+| --- | --- | --- |
+| `out/BOOT-dream2lte-0146-wifi1-c8-1792m.img` | `wifi_pcie=1` | `FD45CB94...915A11` |
+| `out/BOOT-dream2lte-0146-wifi2-c8-1792m.img` | `wifi_pcie=2` | `21646750...A8C67B` |
+| `out/BOOT-dream2lte-0146-wifi3-c8-1792m.img` | `wifi_pcie=3` | `E094F780...C9F500` |
+| `out/BOOT-dream2lte-0146-wifi3-sweetmali-c8-1792m.img` | `wifi_pcie=3 sweetmali=1` | `DEBA9812...9E6A61` |
+
+All four still carry `dreamgpu=1 sweetfb_native=1 sweetfb_hz=60`; the
+cmdline of every one was checked inside the image (offset 64059).
+The first three are the incremental Wi-Fi test: read-only, read ELBI,
+then the vendor power-on and link training.  The fourth pairs the link
+with the first GPU job and should only be used once both halves have
+been seen working on their own.
+
+Nothing was flashed; `0139` and the two `0143` images remain the
+rollbacks and `0143-60hz` is still what the phone boots today.
