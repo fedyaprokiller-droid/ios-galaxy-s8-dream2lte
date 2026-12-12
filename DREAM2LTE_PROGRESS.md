@@ -1989,3 +1989,13 @@ into a power-on.
 Checked locally: the patch applies on top of 0146 with `git apply
 --check`, and the applied file is byte-identical to the working copy
 (SHA-256 `9D1034A3...4CC100`).  Not built or flashed yet.
+**Build**: CI run `48981618440` (`macos-15`) succeeded at 13:55:31Z.
+Kernel `out/ci-xnu-48981618440/kernel.development.a5xelte`, 17 118 320 B,
+SHA-256 `3553A095...64E3D4`; the binary contains `SWEET PCIE: 4: the
+iATU`, `a trailing newline got in` and `nothing answers at 1:00.0`.
+
+Image `out/BOOT-dream2lte-0147-wifi4-c8-1792m.img`, 16 836 624 B,
+SHA-256 `29CFB1E2...D31FE5`, payload `CA7D69EA...E53B894B`.  The
+cmdline at image offset 64059 ends `wifi_pcie=4` with a NUL immediately
+after the `4` (offset 64070), so the 0146 newline trap is gone.
+Not flashed.
