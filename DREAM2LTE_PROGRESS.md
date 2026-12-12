@@ -2048,5 +2048,8 @@ Also here: the endpoint's link status is printed as raw bits (DLLLA,
 slot clock) instead of the wrong `link down` label; the BCM4361 leaves
 DLLLA at 0 even while config reads complete.
 
+The BARs are assigned largest first, so a large BAR behind a small one
+cannot lose a whole alignment.
+
 Checked locally: applies on top of 0147, byte-identical result
-(SHA-256 `23ECBA2B...84CD528`).
+(SHA-256 `3F0D2663...4F0D8A`).

@@ -1,5 +1,5 @@
 diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
-index 4cd4cb7..acaf439 100644
+index 4cd4cb7..0dfcd66 100644
 --- a/iokit/Kernel/arm/SweetPCIe.cpp
 +++ b/iokit/Kernel/arm/SweetPCIe.cpp
 @@ -1,5 +1,5 @@
@@ -93,7 +93,7 @@ index 4cd4cb7..acaf439 100644
  			} else {
  				IOLog("SWEET PCIE: 4: cap %02x at %02x\n", cap & 0xff, at);
  			}
-@@ -797,6 +821,99 @@ SweetPCIe::endpoint(void)
+@@ -797,6 +821,136 @@ SweetPCIe::endpoint(void)
  	}
  }
  
@@ -125,6 +125,17 @@ index 4cd4cb7..acaf439 100644
 +	    (((PCIE_MEM_PHYS + PCIE_MEM_SIZE - 1) >> 16) << 16) |
 +	    (PCIE_MEM_PHYS >> 16));
 +
++	struct bar_entry {
++		uint32_t index;
++		uint32_t off;
++		uint32_t was;
++		bool is64;
++		uint64_t size;
++	};
++	struct bar_entry list[6];
++	unsigned count = 0;
++
++	/* pass 1: size each memory BAR; it is left at its old value */
 +	for (unsigned b = 0; b < 6; b++) {
 +		uint32_t off = 0x010 + 4 * b;
 +		uint32_t was = cfg_rd(off), lo, hi = 0xffffffffu;
@@ -164,25 +175,51 @@ index 4cd4cb7..acaf439 100644
 +			continue;
 +		}
 +
-+		next = (next + size - 1) & ~(size - 1);
-+		if (next + size > end) {
-+			IOLog("SWEET PCIE: 5: BAR%u: %llu KB does not fit the window, left unplaced\n",
-+			    b, (unsigned long long)(size >> 10));
-+		} else {
-+			cfg_wr(off, (uint32_t)(next | (was & 0xfu)));
-+			if (is64) {
-+				cfg_wr(off + 4, (uint32_t)(next >> 32));
-+			}
-+			IOLog("SWEET PCIE: 5: BAR%u: %s%s memory, %llu KB, at %08x (read back %08x %08x)\n",
-+			    b, is64 ? "64-bit" : "32-bit", (was & 8u) ? " prefetchable" : "",
-+			    (unsigned long long)(size >> 10), (uint32_t)next, cfg_rd(off),
-+			    is64 ? cfg_rd(off + 4) : 0);
-+			next += size;
-+		}
++		list[count].index = b;
++		list[count].off = off;
++		list[count].was = was;
++		list[count].is64 = is64;
++		list[count].size = size;
++		count++;
 +
 +		if (is64) {
 +			b++;
 +		}
++	}
++
++	/* largest first: a large BAR behind a small one can lose a whole alignment */
++	for (unsigned i = 1; i < count; i++) {
++		struct bar_entry key = list[i];
++		unsigned j = i;
++
++		while (j > 0 && list[j - 1].size < key.size) {
++			list[j] = list[j - 1];
++			j--;
++		}
++		list[j] = key;
++	}
++
++	/* pass 2: assign each in the window, still with decoding off */
++	for (unsigned i = 0; i < count; i++) {
++		uint32_t off = list[i].off;
++		uint64_t size = list[i].size;
++
++		next = (next + size - 1) & ~(size - 1);
++		if (next + size > end) {
++			IOLog("SWEET PCIE: 5: BAR%u: %llu KB does not fit the window, left unplaced\n",
++			    list[i].index, (unsigned long long)(size >> 10));
++			continue;
++		}
++		cfg_wr(off, (uint32_t)(next | (list[i].was & 0xfu)));
++		if (list[i].is64) {
++			cfg_wr(off + 4, (uint32_t)(next >> 32));
++		}
++		IOLog("SWEET PCIE: 5: BAR%u: %s%s memory, %llu KB, at %08x (read back %08x %08x)\n",
++		    list[i].index, list[i].is64 ? "64-bit" : "32-bit",
++		    (list[i].was & 8u) ? " prefetchable" : "",
++		    (unsigned long long)(size >> 10), (uint32_t)next, cfg_rd(off),
++		    list[i].is64 ? cfg_rd(off + 4) : 0);
++		next += size;
 +	}
 +
 +	IOLog("SWEET PCIE: 5: command/status %08x: memory decoding %s, bus mastering %s\n",
