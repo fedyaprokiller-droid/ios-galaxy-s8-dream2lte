@@ -1999,3 +1999,35 @@ SHA-256 `29CFB1E2...D31FE5`, payload `CA7D69EA...E53B894B`.  The
 cmdline at image offset 64059 ends `wifi_pcie=4` with a NUL immediately
 after the `4` (offset 64070), so the 0146 newline trap is gone.
 Not flashed.
+### 2026-12-12 - 0147 on the phone: the BCM4361 answers (level 4)
+
+Flashed `out/BOOT-dream2lte-0147-wifi4-c8-1792m.img` to `sda7`
+(readback `29CFB1E2...D31FE5`), booted with `wifi_pcie=4`.  iOS reached
+SpringBoard again (1440x2960 surfaces, touch worked, no panic).  Log
+`logs/sweetlog-0147-wifi4.txt`, ring #17, 231 812 B; PCIe lines in
+`logs/sweet-pcie-0147-wifi4.txt`.
+
+The link came up in 1960 us (L0, Gen1 x1) as before, and then:
+
+    SWEET PCIE: 4: 1:00.0 is 14e4:441f, BCM4361 (0x441f), class 028000
+        rev 03, header 00, subsystem 14e4:4361
+    SWEET PCIE: 4: command/status 00100000: memory decoding off, bus
+        mastering off
+    SWEET PCIE: 4: BAR0: 00000004, 64-bit memory, no address yet
+    SWEET PCIE: 4: BAR2: 00000004, 64-bit memory, no address yet
+    SWEET PCIE: 4: cap 01 at 48, 05 at 58, 09 at 68, 10 at ac
+
+So the endpoint behind the link is the Wi-Fi chip itself, not the root
+complex: Broadcom `0x14e4`, device `0x441f`, subsystem `0x14e4:4361`,
+class `0x028000` (network, other), revision 3, a normal endpoint
+header.  Both BARs are 64-bit memory with no base assigned yet, as
+expected after PERST#; BAR1/3/4/5 are unused.  That also confirms the
+S9's BCM4361 device ID is `0x441f` on this phone.
+
+The endpoint's own Link Status reads `0x1011` (Gen1, x1, slot clock
+config) with the DLLLA bit (13) clear even though the RC is in L0 and
+every config read completed: the Broadcom core leaves that bit at 0.
+The proof the link works is the identity above, not that bit.
+
+Next: level 5, size BAR0 and BAR2 (write all ones, read the mask),
+place them in the 4 MB window at `0x11800000`, decoding still off.
