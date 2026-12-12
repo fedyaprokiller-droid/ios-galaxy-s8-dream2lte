@@ -2071,3 +2071,37 @@ SHA-256 `BD1ECAFA...1539194B`; payload 16 541 968 B,
 
 Not flashed yet: waiting for the phone to finish charging and for the
 word.
+### 2026-12-12 - 0148 on the phone: BAR0 placed, BAR2 is 4 MB and does not fit (level 5)
+
+Flashed `out/BOOT-dream2lte-0148-wifi5-c8-1792m.img` to `sda7`
+(readback `BD1ECAFA...1539194B`), booted with `wifi_pcie=5`.  iOS reached
+SpringBoard, no panic; ring #94, 314 743 B.  Logs
+`logs/sweetlog-0148-wifi5.txt`, PCIe lines in
+`logs/sweet-pcie-0148-wifi5.txt`.
+
+The link came up in 2010 us (L0, Gen1 x1) and the endpoint was the same
+`14e4:441f`.  Then level 5:
+
+    SWEET PCIE: 5: memory outbound region 1 from 11800000 over 3072 KB
+    SWEET PCIE: 5: BAR2: mask ffffffff ffc00004 gives 4194304 bytes, left unplaced
+    SWEET PCIE: 5: BAR0: 64-bit memory, 32 KB, at 11800000 (read back 11800004 00000000)
+    SWEET PCIE: 5: command/status 00100000: memory decoding off, bus mastering off
+
+So the two apertures are 32 KB (BAR0) and 4 MB (BAR2), both 64-bit.
+BAR0 fits and reads back its new base; BAR2 cannot: the 3 MB window
+(`0x11800000..0x11AFFFFF`) is too small for a 4 MB aperture, which also
+needs 4 MB alignment.  Even a 4 MB window would not hold both (32 KB +
+4 MB > 4 MB), and the last 1 MB of the window is the config page at
+`0x11BFF000`; the vendor's iATU stops region 1 at `0x11AFFFFF` for
+exactly that reason, and its region 2 maps the 64 KB at `0x11B00000`
+to bus `0x11C00000`.  The device tree gives PCIe0 only the 4 MB at
+`0x11800000`; `0x11C00000` onward is PCIe1 (disabled here).  So BAR2 is
+left unplaced for now, which also leaves the endpoint's memory decoding
+off and the bus quiet.
+
+Next: level 6 reads the chip through BAR0 (32 KB, already placed):
+memory decoding on (command bit 1), bus mastering still off, then the
+PCIe2 core's registers and the backplane chip/common ID through the
+CCB address/data pair.  That tells us how much TCM the 4361 really has
+and whether BAR2 is needed at all or can be reached through BAR0's
+window registers; only after that does BAR2 get an address.
