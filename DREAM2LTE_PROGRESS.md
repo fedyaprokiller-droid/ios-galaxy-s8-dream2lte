@@ -2105,3 +2105,44 @@ PCIe2 core's registers and the backplane chip/common ID through the
 CCB address/data pair.  That tells us how much TCM the 4361 really has
 and whether BAR2 is needed at all or can be reached through BAR0's
 window registers; only after that does BAR2 get an address.
+### 2026-12-12 - 0149 on the phone: level 6 read the PCIe2 core's config, not the backplane
+
+Flashed `out/BOOT-dream2lte-0149-wifi6-c8-1792m.img` to `sda7`
+(readback `7979C65D...8ABD`), booted with `wifi_pcie=6`.  iOS reached
+SpringBoard, no panic; ring #44, 282 913 B.  Logs
+`logs/sweetlog-0149-wifi6.txt`, 75 PCIe lines in
+`logs/sweet-pcie-0149-wifi6.txt`.
+
+Memory decoding was taken (command 0x00100002) and the 32 KB BAR0 read
+sensibly: the dump at 0x000 shows 0x00018396 0x004f113c 0x00000103 and
+the mailbox registers read 0.  But the 0x120/0x124 pair that level 6
+used for the backplane returned the endpoint's own configuration
+space: CCB 18000000 read 441f14e4, then 08100002, 02800003, 0 - the
+config words 0x00 (14e4:441f), 0x04 (command/status), 0x08 (028000
+rev 03), 0x0C.  It is the PCIe2 core's config mechanism
+(BRCMF_PCIE_PCIE2REG_CONFIGADDR/DATA in pcie.c, used for 0x4e0 by
+brcmf_pcie_attach), not the chip's backplane: the address register
+expects a config offset, and 0x18000000 decodes to offset 0.
+
+The real backplane access is the BAR0 window register at config dword
+0x80 (BRCMF_PCIE_BAR0_WINDOW): write addr & ~0xfff there, then read
+BAR0 + (addr & 0xfff) (brcmf_pcie_buscore_prep_addr).  The chip's
+chipcommon is at 0x18000000, eromptr at +0xFC.
+
+Level 6 also left the BAR question open.  The vendor's own answer is in
+pci-exynos8895_cal.c: quirk_brcm_header() calls BAR2 3 MB, and
+quirk_brcm_enable() writes BAR0 (32 KB) to bus 0x11C00000, retrying up
+to 100 times; the 64 KB outbound region 2
+(dw_pcie_prog_viewport_mem_outbound_index2: CPU 0x11B00000 to bus
+0x11C00000) is how the CPU reaches it.  Region 1 then belongs to BAR2
+alone.
+
+0150 is that: BAR2 at 0x11800000 (4 MB decode, 3 MB reachable), BAR0 at
+0x11C00000 through the 0x11B00000 window, memory decoding on, bus
+mastering off, then chipcommon through the config-0x80 window: chip id,
+capabilities, the EROM pointer and its first words, and the first TCM
+words through BAR2.  `xnu/patches/0150-dreamlte-pcie-chip.patch`
+(commit d9644cb, CI run 61: the push run never got a macOS runner,
+"The job was not acquired by Runner ... capacity constraints"; an Intel
+dispatch, run 62, was cancelled the same way - CI has to be retried
+when the hosted macOS pool is back).
