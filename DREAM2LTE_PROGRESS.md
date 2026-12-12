@@ -1735,3 +1735,37 @@ question, it has a reference implementation; the work is a 8895
 `mali.c` bring-up plus the panfrost userspace glue, and Metal for system
 clients (the compositor, PosterBoard) sits behind their WIP, not behind
 a finished driver.
+
+### 2026-12-12 - port plans for GPU and Wi-Fi (`docs/port/`)
+
+The S9+ reference was cloned for reading to
+`hakios-work/refs/ios-s9plus-exynos` (15 MB) and the vendor 8895 kernel
+tree was mined for the blocks we need
+(`hakios-work/refs/exynos8895`: `exynos8895.dtsi`,
+`exynos8895-dreamlte_common.dtsi`, the `bcmdhd4361` driver).  Two plans
+were written: `docs/port/gpu.md` and `docs/port/wifi.md`, indexed by
+`docs/port/README.md`.
+
+Facts that make the ports tractable:
+
+- the reference's Mali service speaks **Linux panfrost's DRM request
+  interface**, and its GPU-generic half comes from a Mali-G52 port, so
+  it is already SoC-agnostic; only the 9810 blocks change.  Our phone
+  already has the hard part of the SoC side: `SweetMaliGPU.cpp` powers
+  pd-g3d (`0x16480000 + 0x40e0/0x40e4`), opens the CMU_G3D gates
+  (`0x13800000`) and reads `GPU_ID 0x60a00001`, `MMU_FEATURES 0x2830`,
+  `JS_PRESENT 7`.  The first port should not touch PLL or vdd_g3d at
+  all: S-Boot's state is enough for reset/MMU/jobs, and the reference's
+  two 9810 hangs both came from raising the rail before the first read;
+- Wi-Fi on both phones is a **BCM4361 over PCIe**, and Samsung's FSYS1
+  block sits at the same addresses on 9810 and 8895: ELBI
+  `0x116A0000`, PHY `0x116D0000`, PCS `0x116C0000`, DBI `0x11700000`,
+  memory window `0x11800000`.  Only the config window
+  (`0x11BFF000`), SYSREG words (`0x11421044`) and the pins differ:
+  `PERST#` gpj1-2, `WLAN_REG_ON` gpj1-3, host wake gpa0-7, no
+  regulator.  Firmware can come from our own VENDOR partition at run
+  time, as the reference does.
+
+Nothing was flashed.  The 60 Hz cmdline image stays on the phone as the
+working state; the next device step (GPU milestone 3 or Wi-Fi
+milestone 2) needs a new build first.

@@ -41,13 +41,17 @@ This project ports Apple's open-source XNU kernel (xnu-8796, the iOS 16 generati
 - [ ] Raise the A53 clock (now ~1050 of 1690 MHz)
 - [x] Full 1440×2960 native presentation with the matching touch mapping
 - [ ] Faster display path: zero-copy scanout through the DPU input DMA
+  (measured: the 8 ms copy fits the 16.7 ms DECON frame; IDMA needs
+  low contiguous memory, see [docs/port/gpu.md](docs/port/gpu.md))
 - [x] RTC (date/time)
 - [x] Skip the Setup assistant offline (`install-s8bench.ps1 -SetupDone`)
 - [ ] Battery stub or driver (MAX77865 fuel gauge)
 - [ ] More RAM (1792 MiB of 4 GiB today)
-- [ ] OpenGL ES / Metal driver for Mali-G71 (games such as Minecraft)
+- [ ] OpenGL ES / Metal driver for Mali-G71 (games such as Minecraft) -
+  plan and reference port in [docs/port/gpu.md](docs/port/gpu.md)
 - [ ] Vibration motor, backlight brightness
-- [ ] Wi-Fi (BCM4361): a large job
+- [ ] Wi-Fi (BCM4361) - plan and register map in
+  [docs/port/wifi.md](docs/port/wifi.md)
 
 Help is welcome: issues and pull requests.
 
