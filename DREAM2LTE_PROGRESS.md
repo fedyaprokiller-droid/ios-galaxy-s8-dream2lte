@@ -2057,3 +2057,17 @@ header now.  Nothing else in SweetPCIe.cpp drew a diagnostic.
 
 Checked locally: applies on top of 0147, byte-identical result
 (SHA-256 `702BFFCF...6F83F8`).
+### 2026-12-12 - 0148 built: BOOT-dream2lte-0148-wifi5-c8-1792m.img
+
+CI run 48985777190 (`45f1a75`) succeeded: kernel
+`kernel.development.a5xelte`, 17 102 024 B, SHA-256
+`3B1CD0DD...1926117`, LSE count 1 (as before), in
+`out/ci-xnu-48985777190/`.
+
+Image: `out/BOOT-dream2lte-0148-wifi5-c8-1792m.img`, 16 836 624 B,
+SHA-256 `BD1ECAFA...1539194B`; payload 16 541 968 B,
+`7E4204CB...3AFDE`.  The cmdline sits at 63560, 510 bytes, NUL at
+64070, and ends `wifi_pcie=5`.
+
+Not flashed yet: waiting for the phone to finish charging and for the
+word.
