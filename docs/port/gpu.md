@@ -175,3 +175,47 @@ The reference kernel files are under APSL 2.0 (derived from Apple's XNU
 via HakiOS), its tools/scripts under MIT; Mesa/Panfrost is MIT. Keep
 the NOTICE text of `hakios.mali.c`/`hakios.mali.cpp` in any file we
 derive from them, and list the origin in `DREAM2LTE_PROGRESS.md`.
+
+## Appendix: function map of the reference `hakios.mali.c`
+
+69 top-level functions; the split below is what milestone 1 has to
+respect (line numbers are from the reference file at
+`refs/ios-s9plus-exynos/core/drivers/gpu/hakios.mali.c`).
+
+**SoC-specific, replace with our 0135 code (do not copy):**
+
+| function | line | what it does on 9810 |
+| --- | --- | --- |
+| `pll_say` / `pll_is` / `pll_switch` | 798-880 | PLL_G3D rate programming (P/M/S, lock) |
+| `rail_read` / `rail_set` / `smc` | 882-948 | vdd_g3d through ACPM/SMC |
+| `g3d_off` | 950 | domain off on unload |
+| `step_look` / `step_power` / `step_dtzpc` | 1019-1170 | gates, PMU domain, DTZPC handshake |
+
+**GPU-generic, candidate for direct reuse (Bifrost):**
+
+| function | line | what it does |
+| --- | --- | --- |
+| `rd` / `wr` / `wait_for` / `pause_us` | 397-436 | MMIO helpers, bounded polling |
+| `gpu_reset` | 512 | soft reset of the GPU core |
+| `gpu_cores_on` | 535 | L2/tiler/shader power-on and `PWR_STATUS` wait |
+| `run_write_job` | 566 | the first, self-checking "write value" job |
+| `as0_update` | 599 | MMU address space 0 config |
+| `pt_four_levels` / `pt_transcfg` / `table_of` / `pt_page` / `pt_below` | 657-732 | page-table format helpers |
+| `map_page` / `unmap_pages` | 733-797 | page table population and TLB |
+| `step_gpu` / `step_reset` / `step_cores` | 1171-1275 | the bring-up steps around them |
+| `step_job_identity` / `step_job_tables` / `step_serve` | 1276-1354 | identity job, table jobs, handing over to the service |
+| `wait_job` | 1355 | fence wait with a timeout |
+| `hakios_mali_map` / `_ready` / `_parameter` / `_address` / `_unmap` / `_mapped` | 1474-1624 | the API `hakios.mali.cpp` calls |
+| `walk_tables` / `hakios_mali_submit` | 1625-1719 | job chain submit and table walk for logging |
+
+**Policy, our choice to keep or drop:**
+
+| function | line | note |
+| --- | --- | --- |
+| `gov_*` (frame/level/window), `pll_mhz` | 1720-1907 | DVFS governor; not needed for the first port |
+| `mali_worker` / `mali_thread` / `hakios_mali_enqueue` / `_wait` | 1933-2147 | one-job-at-a-time worker thread and queue |
+| `hakios_mali_init` | 2148 | wires the above together |
+
+Reading order for the port: `step_look` -> `step_power` -> `step_gpu`
+-> `gpu_reset` -> `gpu_cores_on` -> `as0_update` -> `map_page` ->
+`run_write_job` -> `step_serve` -> `hakios_mali_submit`.
