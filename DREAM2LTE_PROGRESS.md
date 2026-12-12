@@ -1967,3 +1967,25 @@ iATU config window, which is the next level.
 **Battery**: the boot reported 24%, 3671 mV, `external=0` (the port's
 battery driver does not see the charger yet).  Charge in TWRP or with
 the phone off before the next flashing session.
+
+### 2026-12-12 - patch 0147: level 4, the endpoint through the iATU
+
+`xnu/patches/0147-dreamlte-pcie-endpoint.patch` (`SweetPCIe.cpp`).
+After a level-3 link, `wifi_pcie=4` points iATU outbound region 0 at
+bus 1, device 0, function 0: type 0 configuration at `0x11BFF000`,
+4 KB, target `1 << 24`, exactly as the vendor's
+`exynos_pcie_prog_viewport_cfg0()` does.  It then reads only:
+`0x000` vendor/device, `0x004` command/status, `0x008` class,
+`0x00C` header, `0x02C` subsystem, the six BARs as the chip left them,
+and the capability list with the endpoint's own link status.  Nothing
+is written to the endpoint; BAR sizing is level 5.
+
+Also in this patch: a guard for a boot argument that carried a trailing
+newline.  `PE_parse_boot_argn` copies raw bytes, so `"1\n"` became
+`0x0A31` = 2609 (the 0146 incident); any level above 6 is now read
+back from its decimal digits, so a stray newline cannot turn a look
+into a power-on.
+
+Checked locally: the patch applies on top of 0146 with `git apply
+--check`, and the applied file is byte-identical to the working copy
+(SHA-256 `9D1034A3...4CC100`).  Not built or flashed yet.

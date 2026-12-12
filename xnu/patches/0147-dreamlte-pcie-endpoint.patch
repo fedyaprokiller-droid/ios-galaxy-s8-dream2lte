@@ -1,0 +1,287 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index 18b6b90..4cd4cb7 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * SweetPCIe, patches 0145 and 0146: Exynos 8895 PCIe channel 0, the one
++ * SweetPCIe, patches 0145 to 0147: Exynos 8895 PCIe channel 0, the one
+  * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+@@ -38,6 +38,13 @@
+  *      up for one lane at Gen1, the LTSSM enabled and the link polled
+  *      for 20 ms.  A link that does not come up is put back (PERST#
+  *      low, LTSSM off, WLAN_EN low) and the 32 LTSSM states are shown.
++ *   4  ... the endpoint through the iATU: outbound region 0 is pointed
++ *      at bus 1, device 0, function 0 with a type 0 configuration
++ *      request, and the BCM4361's identity is read out of the 4 KB
++ *      window at 0x11BFF000: vendor and device, class, header, the six
++ *      BARs as the chip left them, the capabilities and the endpoint's
++ *      own link status.  Nothing is written to the endpoint here, so a
++ *      wrong BAR or a missing function cannot wedge the chip.
+  */
+ #include <pexpert/arm64/board_config.h>
+ 
+@@ -85,6 +92,8 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define PCIE_PCS_SIZE           0x1000
+ #define PCIE_DBI_PHYS           0x11700000
+ #define PCIE_DBI_SIZE           0x1000
++#define PCIE_CFG_PHYS           0x11BFF000
++#define PCIE_CFG_SIZE           0x1000
+ 
+ #define ELBI_SW_WAKE            0x018
+ #define ELBI_APP_LTSSM_ENABLE   0x02C
+@@ -118,11 +127,22 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define DBI_MISC_CONTROL        0x8BC
+ #define DBI_AUX_CLK_FREQ        0xB40
+ #define DBI_L1_SUBSTATES        0xB44
++#define DBI_ATU_VIEWPORT        0x900
++#define DBI_ATU_CR1             0x904
++#define DBI_ATU_CR2             0x908
++#define DBI_ATU_LOWER_BASE      0x90C
++#define DBI_ATU_UPPER_BASE      0x910
++#define DBI_ATU_LIMIT           0x914
++#define DBI_ATU_LOWER_TARGET    0x918
++#define DBI_ATU_UPPER_TARGET    0x91C
++#define ATU_ENABLE              (1u << 31)
++#define ATU_TYPE_CFG0           4
+ 
+ #define WIFI_TURNON_MS          100             /* dhd_custom_exynos.c: 200, halved here */
+ #define LINK_POLLS              2000            /* of 10 us: MAX_TIMEOUT */
+ #define PCI_ID_SAMSUNG          0x144d
+ #define PCI_ID_EXYNOS_8895      0xecec
++#define PCI_ID_BROADCOM         0x14e4
+ 
+ class SweetPCIe : public IOService {
+ 	OSDeclareDefaultStructors(SweetPCIe);
+@@ -142,9 +162,13 @@ private:
+ 	void setup_rc(void);
+ 	void train(void);
+ 	void put_back(void);
++	void endpoint(void);
+ 
+ 	bool dbi_set(uint32_t off, uint32_t mask, uint32_t value);
+ 	void dbi_wr(uint32_t off, uint32_t value);
++	void atu_outbound(uint32_t index, uint32_t type, uint64_t cpu,
++	    uint64_t size, uint64_t target);
++	uint32_t cfg_rd(uint32_t off);
+ 
+ 	vm_offset_t fPmu;
+ 	vm_offset_t fSysreg;
+@@ -154,6 +178,7 @@ private:
+ 	vm_offset_t fPhy;
+ 	vm_offset_t fPcs;
+ 	vm_offset_t fDbi;
++	vm_offset_t fCfg;
+ 	bool fLinked;
+ };
+ 
+@@ -205,6 +230,24 @@ pin_function(uint32_t func)
+ 	}
+ }
+ 
++/* the BCM4361's PCI device IDs, from the BSP's bcmdevs_legacy.h */
++static const char *
++bcm_device_name(uint32_t device)
++{
++	switch (device) {
++	case 0x441f:
++		return "BCM4361 (0x441f)";
++	case 0x4361:
++		return "BCM4361 (0x4361)";
++	case 0x4420:
++		return "BCM4361 (0x4420)";
++	case 0x4421:
++		return "BCM4361 (0x4421)";
++	default:
++		return "another Broadcom device";
++	}
++}
++
+ /*
+  * One pin of a bank: Samsung's 8895 layout, bank_type_off in the vendor
+  * pinctrl-exynos.c: function 4 bits in CON, data 1 bit in DAT, pull 2
+@@ -253,10 +296,42 @@ SweetPCIe::start(IOService *provider)
+ 
+ 	int level = 0;
+ 	if (!PE_parse_boot_argn("wifi_pcie", &level, sizeof(level)) || level < 1) {
+-		IOLog("SWEET PCIE: idle (boot with wifi_pcie=1 to look, 2 to read ELBI, 3 to bring the link up)\n");
++		IOLog("SWEET PCIE: idle (boot with wifi_pcie=1 to look, 2 to read ELBI, 3 to bring the link up, 4 to read the endpoint)\n");
+ 		return false;
+ 	}
+ 
++	/*
++	 * A cmdline written with a trailing newline leaves the 0x0A in the
++	 * string: PE_parse_boot_argn copies the raw bytes, so "1\n" becomes
++	 * 0x0A31 = 2609.  No real level is above 6, so read the decimal
++	 * digits back; a stray newline must never turn a level-1 look into
++	 * a level-3 power-on.
++	 */
++	if ((unsigned)level > 6) {
++		unsigned raw = (unsigned)level, want = 0;
++		bool digits = false, newline = false;
++
++		for (int i = 0; i < 4; i++) {
++			unsigned c = (raw >> (8 * i)) & 0xff;
++
++			if (c >= '0' && c <= '9') {
++				want = want * 10 + (c - '0');
++				digits = true;
++			} else {
++				newline = (c == '\n');
++				break;
++			}
++		}
++		IOLog("SWEET PCIE: boot arg wifi_pcie is 0x%08x%s, reading it as %u\n",
++		    raw, newline ? " (a trailing newline got in)" : "",
++		    digits ? want : 0);
++		level = digits ? (int)want : 0;
++		if (level < 1) {
++			IOLog("SWEET PCIE: not a level, staying idle\n");
++			return false;
++		}
++	}
++
+ 	IOLog("SWEET PCIE: level %d\n", level);
+ 
+ 	fPmu = ml_io_map(PMU_PHYS, PMU_SIZE);
+@@ -267,6 +342,7 @@ SweetPCIe::start(IOService *provider)
+ 	fPhy = 0;
+ 	fPcs = 0;
+ 	fDbi = 0;
++	fCfg = 0;
+ 	if (fPmu == 0 || fSysreg == 0 || fPj1 == 0 || fPa0 == 0) {
+ 		IOLog("SWEET PCIE: mmio map failed (pmu 0x%llx sysreg 0x%llx gpj1 0x%llx gpa0 0x%llx)\n",
+ 		    (unsigned long long)fPmu, (unsigned long long)fSysreg,
+@@ -291,6 +367,13 @@ SweetPCIe::start(IOService *provider)
+ 			level = 2;
+ 		}
+ 	}
++	if (level >= 4) {
++		fCfg = ml_io_map(PCIE_CFG_PHYS, PCIE_CFG_SIZE);
++		if (fCfg == 0) {
++			IOLog("SWEET PCIE: config window map failed, staying at level 3\n");
++			level = 3;
++		}
++	}
+ 
+ 	fLinked = false;
+ 	look(level);
+@@ -370,6 +453,14 @@ SweetPCIe::look(int level)
+ 	if (level >= 3) {
+ 		bringup();
+ 	}
++
++	if (level >= 4) {
++		if (fLinked) {
++			endpoint();
++		} else {
++			IOLog("SWEET PCIE: 4: no link, the endpoint is not readable\n");
++		}
++	}
+ }
+ 
+ /* ---- level 3: the vendor's power-on sequence ---------------------------------- */
+@@ -611,6 +702,101 @@ SweetPCIe::train(void)
+ 	REG_WR(fElbi, 0x000, REG_RD(fElbi, 0x000));      /* what is pending, cleared */
+ }
+ 
++/* ---- level 4: the endpoint through the iATU ----------------------------------- */
++
++/*
++ * One outbound region of the iATU, through its viewport: what Android's
++ * exynos_pcie_prog_viewport_cfg0() does.  Region 0, type 0 configuration,
++ * the CPU window at PCIE_CFG_PHYS, and the target address that carries
++ * the bus/device/function (bus 1, device 0, function 0 = 1 << 24).
++ */
++void
++SweetPCIe::atu_outbound(uint32_t index, uint32_t type, uint64_t cpu,
++    uint64_t size, uint64_t target)
++{
++	dbi_wr(DBI_ATU_VIEWPORT, index);        /* bit 31 clear: outbound */
++	dbi_wr(DBI_ATU_LOWER_BASE, (uint32_t)cpu);
++	dbi_wr(DBI_ATU_UPPER_BASE, (uint32_t)(cpu >> 32));
++	dbi_wr(DBI_ATU_LIMIT, (uint32_t)(cpu + size - 1));
++	dbi_wr(DBI_ATU_LOWER_TARGET, (uint32_t)target);
++	dbi_wr(DBI_ATU_UPPER_TARGET, (uint32_t)(target >> 32));
++	dbi_wr(DBI_ATU_CR1, type);
++	dbi_wr(DBI_ATU_CR2, ATU_ENABLE);
++}
++
++uint32_t
++SweetPCIe::cfg_rd(uint32_t off)
++{
++	return REG_RD(fCfg, off & ~3u);
++}
++
++void
++SweetPCIe::endpoint(void)
++{
++	uint32_t id, cls, hdr, cmd, sub;
++	bool broadcom;
++
++	IOLog("SWEET PCIE: 4: the iATU: outbound region 0, type 0 configuration of 1:00.0, window %08x\n",
++	    PCIE_CFG_PHYS);
++	atu_outbound(0, ATU_TYPE_CFG0, PCIE_CFG_PHYS, PCIE_CFG_SIZE, 1u << 24);
++
++	id = cfg_rd(0x000);
++	if (id == 0 || id == 0xffffffffu || (id & 0xffff) == 0xffff) {
++		IOLog("SWEET PCIE: 4: nothing answers at 1:00.0 (id %08x)\n", id);
++		return;
++	}
++
++	broadcom = (id & 0xffff) == PCI_ID_BROADCOM;
++	cls = cfg_rd(0x008);
++	hdr = cfg_rd(0x00C);
++	cmd = cfg_rd(0x004);
++	sub = cfg_rd(0x02C);
++
++	IOLog("SWEET PCIE: 4: 1:00.0 is %04x:%04x, %s, class %06x rev %02x, header %02x, subsystem %04x:%04x\n",
++	    id & 0xffff, id >> 16,
++	    broadcom ? bcm_device_name(id >> 16) : "not a Broadcom device",
++	    cls >> 8, cls & 0xff, (hdr >> 16) & 0x7f, sub & 0xffff, sub >> 16);
++	IOLog("SWEET PCIE: 4: command/status %08x: memory decoding %s, bus mastering %s\n",
++	    cmd, (cmd & (1u << 1)) ? "on" : "off", (cmd & (1u << 2)) ? "on" : "off");
++
++	/* the BARs exactly as the chip left them; sizing writes config, so not here */
++	for (unsigned b = 0; b < 6; b++) {
++		uint32_t v = cfg_rd(0x010 + 4 * b);
++
++		if (v == 0) {
++			IOLog("SWEET PCIE: 4: BAR%u: 0 (unused)\n", b);
++		} else if (v & 1u) {
++			IOLog("SWEET PCIE: 4: BAR%u: %08x, I/O space\n", b, v);
++		} else {
++			IOLog("SWEET PCIE: 4: BAR%u: %08x, %s memory, %s\n", b, v,
++			    ((v >> 1) & 3) == 2 ? "64-bit" : "32-bit",
++			    (v & ~0xfu) ? "an address is set" : "no address yet");
++		}
++	}
++
++	/* the capability list and the endpoint's own link status */
++	if (cmd & (1u << 20)) {
++		uint32_t at = cfg_rd(0x034) & 0xfc;
++
++		for (unsigned n = 0; at >= 0x40 && n < 24; n++) {
++			uint32_t cap = cfg_rd(at);
++
++			if ((cap & 0xff) == 0x10) {
++				uint32_t ls = cfg_rd(at + 0x10) >> 16;
++
++				IOLog("SWEET PCIE: 4: cap 10 at %02x: link status %04x, Gen%u x%u, %s\n",
++				    at, ls, ls & 0xf, (ls >> 4) & 0x3f,
++				    (ls & 0x800) ? "data link active" : "link down");
++			} else {
++				IOLog("SWEET PCIE: 4: cap %02x at %02x\n", cap & 0xff, at);
++			}
++			at = (cap >> 8) & 0xfc;
++		}
++	} else {
++		IOLog("SWEET PCIE: 4: no capability list in the status word\n");
++	}
++}
++
+ void
+ SweetPCIe::bringup(void)
+ {
