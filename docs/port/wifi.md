@@ -119,17 +119,21 @@ comes from `wifi_mac` or `fw/mac.info` (Android's `/efs/wifi/.mac.info`).
    must check them before touching ELBI.
 2. **Phone.** `wifi_pcie=2`: pins (PERST low, REG_ON high, 200 ms),
    log the pin reads back. A wrong pad can only fail the link.
-3. **Phone.** `wifi_pcie=3..4`: PHY tables + LTSSM, poll for L0. Log
-   the LTSSM state history on failure; retry loop like Android (10).
-4. **Phone.** `wifi_pcie=5`: endpoint `14e4:4361`, class, BAR sizes,
-   BAR placement. Success is two log lines, nothing else changes.
-5. **No phone, then phone.** Build brcmfmac through
+3. **Phone.** `wifi_pcie=3`: PHY tables + LTSSM, poll for L0. Log
+   the LTSSM state history on failure.
+4. **Phone.** `wifi_pcie=4`: the endpoint through the iATU (region 0,
+   bus 1/dev 0/fn 0): vendor/device (`14e4:441f` on this phone), class,
+   header, the BARs as left, capabilities. Read only.
+5. **Phone.** `wifi_pcie=5`: size BAR0/BAR2 (all ones, read the mask),
+   place them in the 3 MB window at `0x11800000` (the last 1 MB holds
+   the config page), decoding still off. Success is one line per BAR.
+6. **No phone, then phone.** Build brcmfmac through
    `mk-brcmfmac.sh`-style glue with the reference's Linux-compat layer;
    `brcmfmac=1` (ID via BAR0), `=2` (firmware request from the VENDOR
    copies), `=3` (download + CPU start), `=4` (first ring command).
-6. **Phone.** `brcmfmac=5..7`: INTx (SPI 345), MAC, station up; then the
+7. **Phone.** `brcmfmac=5..7`: INTx (SPI 345), MAC, station up; then the
    Apple80211 surface so `wifid` creates `en0`, and DHCP + ping.
-7. **Later.** Reconnection across boots, suspend/resume, regulatory CLM,
+8. **Later.** Reconnection across boots, suspend/resume, regulatory CLM,
    then Bluetooth on the same chip (the reference has
    `hakios.bcm4361_bt.c`; our chip is the same combo).
 

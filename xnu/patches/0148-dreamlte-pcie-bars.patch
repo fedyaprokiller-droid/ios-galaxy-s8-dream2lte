@@ -1,0 +1,195 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index 4cd4cb7..acaf439 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * SweetPCIe, patches 0145 to 0147: Exynos 8895 PCIe channel 0, the one
++ * SweetPCIe, patches 0145 to 0148: Exynos 8895 PCIe channel 0, the one
+  * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+@@ -45,6 +45,11 @@
+  *      BARs as the chip left them, the capabilities and the endpoint's
+  *      own link status.  Nothing is written to the endpoint here, so a
+  *      wrong BAR or a missing function cannot wedge the chip.
++ *   5  ... the BARs sized and placed: outbound region 1 maps the 3 MB at
++ *      0x11800000 (the window's last 1 MB holds the config page), each
++ *      64-bit BAR is written with all ones to read its size, then put
++ *      back and assigned in that window, aligned.  Memory decoding and
++ *      bus mastering stay off: nothing is read from the BARs yet.
+  */
+ #include <pexpert/arm64/board_config.h>
+ 
+@@ -94,6 +99,8 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define PCIE_DBI_SIZE           0x1000
+ #define PCIE_CFG_PHYS           0x11BFF000
+ #define PCIE_CFG_SIZE           0x1000
++#define PCIE_MEM_PHYS           0x11800000
++#define PCIE_MEM_SIZE           0x300000        /* 4 MB less the 1 MB that holds config */
+ 
+ #define ELBI_SW_WAKE            0x018
+ #define ELBI_APP_LTSSM_ENABLE   0x02C
+@@ -117,6 +124,7 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define DBI_BAR0                0x010
+ #define DBI_BAR1                0x014
+ #define DBI_BUS                 0x018
++#define DBI_MEM_WINDOW          0x020
+ #define DBI_INTERRUPT           0x03C
+ #define DBI_PM_CTRL             0x044
+ #define DBI_LNKCAP              0x07C
+@@ -163,12 +171,14 @@ private:
+ 	void train(void);
+ 	void put_back(void);
+ 	void endpoint(void);
++	void bars(void);
+ 
+ 	bool dbi_set(uint32_t off, uint32_t mask, uint32_t value);
+ 	void dbi_wr(uint32_t off, uint32_t value);
+ 	void atu_outbound(uint32_t index, uint32_t type, uint64_t cpu,
+ 	    uint64_t size, uint64_t target);
+ 	uint32_t cfg_rd(uint32_t off);
++	void cfg_wr(uint32_t off, uint32_t value);
+ 
+ 	vm_offset_t fPmu;
+ 	vm_offset_t fSysreg;
+@@ -461,6 +471,14 @@ SweetPCIe::look(int level)
+ 			IOLog("SWEET PCIE: 4: no link, the endpoint is not readable\n");
+ 		}
+ 	}
++
++	if (level >= 5) {
++		if (fLinked) {
++			bars();
++		} else {
++			IOLog("SWEET PCIE: 5: no link, the BARs are left alone\n");
++		}
++	}
+ }
+ 
+ /* ---- level 3: the vendor's power-on sequence ---------------------------------- */
+@@ -730,6 +748,12 @@ SweetPCIe::cfg_rd(uint32_t off)
+ 	return REG_RD(fCfg, off & ~3u);
+ }
+ 
++void
++SweetPCIe::cfg_wr(uint32_t off, uint32_t value)
++{
++	REG_WR(fCfg, off & ~3u, value);
++}
++
+ void
+ SweetPCIe::endpoint(void)
+ {
+@@ -784,9 +808,9 @@ SweetPCIe::endpoint(void)
+ 			if ((cap & 0xff) == 0x10) {
+ 				uint32_t ls = cfg_rd(at + 0x10) >> 16;
+ 
+-				IOLog("SWEET PCIE: 4: cap 10 at %02x: link status %04x, Gen%u x%u, %s\n",
++				IOLog("SWEET PCIE: 4: cap 10 at %02x: link status %04x: Gen%u x%u, DLLLA %u, slot clock %u\n",
+ 				    at, ls, ls & 0xf, (ls >> 4) & 0x3f,
+-				    (ls & 0x800) ? "data link active" : "link down");
++				    (ls >> 13) & 1u, (ls >> 12) & 1u);
+ 			} else {
+ 				IOLog("SWEET PCIE: 4: cap %02x at %02x\n", cap & 0xff, at);
+ 			}
+@@ -797,6 +821,99 @@ SweetPCIe::endpoint(void)
+ 	}
+ }
+ 
++/* ---- level 5: the BARs sized and placed -------------------------------------- */
++
++/*
++ * The DTS gives 0x11800000 and 4 MB, but the config page sits at
++ * 0x11BFF000, so the memory outbound region stops at 0x11AFFFFF: the
++ * vendor's exynos_pcie_prog_viewport_mem_outbound() subtracts
++ * 0x100000 for the 8895.  The bridge's memory base/limit covers the
++ * same 3 MB (bits 31:16 of the first and last address), and memory
++ * decoding stays off until level 6.
++ */
++void
++SweetPCIe::bars(void)
++{
++	uint64_t next = PCIE_MEM_PHYS;
++	const uint64_t end = PCIE_MEM_PHYS + PCIE_MEM_SIZE;
++
++	if ((cfg_rd(0x000) & 0xffff) != PCI_ID_BROADCOM) {
++		IOLog("SWEET PCIE: 5: no Broadcom endpoint, the BARs are left alone\n");
++		return;
++	}
++
++	IOLog("SWEET PCIE: 5: memory outbound region 1 from %08x over %u KB, the bridge window, then BAR sizing\n",
++	    PCIE_MEM_PHYS, PCIE_MEM_SIZE >> 10);
++	atu_outbound(1, ATU_TYPE_MEM, PCIE_MEM_PHYS, PCIE_MEM_SIZE, PCIE_MEM_PHYS);
++	dbi_wr(DBI_MEM_WINDOW,
++	    (((PCIE_MEM_PHYS + PCIE_MEM_SIZE - 1) >> 16) << 16) |
++	    (PCIE_MEM_PHYS >> 16));
++
++	for (unsigned b = 0; b < 6; b++) {
++		uint32_t off = 0x010 + 4 * b;
++		uint32_t was = cfg_rd(off), lo, hi = 0xffffffffu;
++		bool is64 = (was & 0x7u) == 0x4u;
++		uint64_t mask, size;
++
++		if (was == 0) {
++			IOLog("SWEET PCIE: 5: BAR%u: unused\n", b);
++			continue;
++		}
++		if (was & 1u) {
++			IOLog("SWEET PCIE: 5: BAR%u: I/O space %08x, left alone\n", b, was);
++			continue;
++		}
++
++		/* the standard probe: all ones, read the mask, put the old value back */
++		cfg_wr(off, 0xffffffffu);
++		lo = cfg_rd(off);
++		if (is64 && b < 5) {
++			uint32_t was_hi = cfg_rd(off + 4);
++
++			cfg_wr(off + 4, 0xffffffffu);
++			hi = cfg_rd(off + 4);
++			cfg_wr(off + 4, was_hi);
++		}
++		cfg_wr(off, was);
++
++		mask = ((uint64_t)hi << 32) | (lo & ~0xfu);
++		size = ~mask + 1;
++		if (!is64) {
++			size &= 0xffffffffu;
++		}
++		if (size == 0 || (size & (size - 1)) != 0 ||
++		    size > (uint64_t)PCIE_MEM_SIZE) {
++			IOLog("SWEET PCIE: 5: BAR%u: mask %08x %08x gives %llu bytes, left unplaced\n",
++			    b, hi, lo, (unsigned long long)size);
++			continue;
++		}
++
++		next = (next + size - 1) & ~(size - 1);
++		if (next + size > end) {
++			IOLog("SWEET PCIE: 5: BAR%u: %llu KB does not fit the window, left unplaced\n",
++			    b, (unsigned long long)(size >> 10));
++		} else {
++			cfg_wr(off, (uint32_t)(next | (was & 0xfu)));
++			if (is64) {
++				cfg_wr(off + 4, (uint32_t)(next >> 32));
++			}
++			IOLog("SWEET PCIE: 5: BAR%u: %s%s memory, %llu KB, at %08x (read back %08x %08x)\n",
++			    b, is64 ? "64-bit" : "32-bit", (was & 8u) ? " prefetchable" : "",
++			    (unsigned long long)(size >> 10), (uint32_t)next, cfg_rd(off),
++			    is64 ? cfg_rd(off + 4) : 0);
++			next += size;
++		}
++
++		if (is64) {
++			b++;
++		}
++	}
++
++	IOLog("SWEET PCIE: 5: command/status %08x: memory decoding %s, bus mastering %s\n",
++	    cfg_rd(0x004), (cfg_rd(0x004) & 2u) ? "on" : "off",
++	    (cfg_rd(0x004) & 4u) ? "on" : "off");
++}
++
+ void
+ SweetPCIe::bringup(void)
+ {

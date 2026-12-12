@@ -2031,3 +2031,22 @@ The proof the link works is the identity above, not that bit.
 
 Next: level 5, size BAR0 and BAR2 (write all ones, read the mask),
 place them in the 4 MB window at `0x11800000`, decoding still off.
+### 2026-12-12 - patch 0148: level 5, BARs sized and placed
+
+`xnu/patches/0148-dreamlte-pcie-bars.patch`.  `wifi_pcie=5` runs the
+level-4 enumeration and then programs iATU outbound region 1 for
+memory: `0x11800000` for 3 MB.  That is the DTS's 4 MB less the last
+1 MB, because the config page sits at `0x11BFF000` and the vendor's
+8895 `exynos_pcie_prog_viewport_mem_outbound()` subtracts `0x100000`;
+the bridge's memory base/limit becomes `0x1180`/`0x11AF`.  Each memory
+BAR is sized the standard way (write all ones, read the mask, restore)
+and assigned in that window, aligned.  BAR0 and BAR2 are both 64-bit on
+this chip, so the upper halves are probed and skipped.  Memory decoding
+and bus mastering stay off, and nothing is read from the BARs.
+
+Also here: the endpoint's link status is printed as raw bits (DLLLA,
+slot clock) instead of the wrong `link down` label; the BCM4361 leaves
+DLLLA at 0 even while config reads complete.
+
+Checked locally: applies on top of 0147, byte-identical result
+(SHA-256 `23ECBA2B...84CD528`).
