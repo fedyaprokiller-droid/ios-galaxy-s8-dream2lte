@@ -219,3 +219,13 @@ respect (line numbers are from the reference file at
 Reading order for the port: `step_look` -> `step_power` -> `step_gpu`
 -> `gpu_reset` -> `gpu_cores_on` -> `as0_update` -> `map_page` ->
 `run_write_job` -> `step_serve` -> `hakios_mali_submit`.
+
+## Progress log
+
+- **2026-12-12** - milestone 1 partly done as patch 0144
+  (`xnu/patches/0144-dreamlte-mali-first-job.patch`): `maliSelfTest()`
+  in `SweetMaliGPU.cpp`, `dreamgpu=1 sweetmali=1`.  It does the reset,
+  the L2/shader/tiler power-on, address space 0 in identity mode and one
+  `WRITE_VALUE` job into a physically contiguous 16 KB page, with every
+  wait bounded; the job descriptor is copied from the reference's
+  `run_write_job`.  No PLL/voltage write.  Compile check running on CI.
