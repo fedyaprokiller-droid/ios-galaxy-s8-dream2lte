@@ -2466,3 +2466,42 @@ Level 10 is the first write to the chip and follows
 5. drop the reset, un-halt, then poll BAR2+0x2CFFFC for up to 2 s.
 
 Not flashed.  Flash after the user's word, boot with `wifi_pcie=10`.
+### 2026-12-13 - 0154 on the phone: the download runs, the CR4 does not
+
+`out/BOOT-dream2lte-0154-wifi10-c8-1792m.img` (17 704 976 B, SHA-256
+`721FC98E...3864B3`) was flashed to `sda7`; the readback matched and
+the phone booted to SpringBoard with no panic (`logs/sweetlog-0154-wifi10.txt`,
+160 PCIe lines in `logs/sweet-pcie-0154-wifi10.txt`).
+
+What worked, for the first time in the whole bring-up:
+
+* `BAR2+0x180000` accepted `0x5A5AA5A5` and read it back - the
+  CR4's RAM is reachable through the iATU window;
+* 849 156 bytes of `bcmdhd_sta.bin_b0` went in at `0x180000`;
+* `0x2CFFFC` was cleared, the 6 423-byte NVRAM went to `0x2CE6E9`;
+* the reset vector `0xB83EF170` was written to `BAR2+0`.
+
+Two faults, both visible in the log:
+
+1. `10: CR4 ioctl ffffffff reset ffffffff status ffffffff` before and
+   after release.  The code read the control registers at
+   `0x18002408 / 0x18002800 / 0x18002804` (core base `0x18002000`),
+   but brcmfmac puts IOCTL/RESET_CTL/ST at the CR4 *wrapper*
+   `0x18102000` (the EROM's wrap address), i.e.
+   `0x18102408 / 0x18102800 / 0x18102804`.  CAP/BANKIDX at the core
+   base are correct and did read.  With all-ones control registers the
+   CR4 was never halted nor reset.
+2. `002cfffc` readback after the clear was `ffffffff`: the last
+   word of the 1344 KB window is not RAM, so `rambase + ramsize - 4`
+   is not the shared-RAM marker.  The poll's condition `shared != 0`
+   then accepted `0xFFFFFFFF` and printed the false
+   `firmware is up, shared RAM ffffffff after 0 ms`.
+
+So the mechanics of the download are proven, but nothing started: the
+banks are not one 1344 KB block at `0x180000`, and the CR4 was never
+properly reset.  `0156` fixes both: wrap-based control registers, and
+a write/read map of 24 offsets (`0` .. `0x2F0000`) before any
+download.  The download now stops if the last word of the window is not
+RAM, because that word is both the NVRAM's anchor and the firmware's
+shared-RAM marker.  The poll also rejects `0xFFFFFFFF` and requires the
+marker to sit inside `[rambase, rambase + ramsize)`.

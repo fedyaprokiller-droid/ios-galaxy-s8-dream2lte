@@ -14,3 +14,17 @@ jobs:
       - run: |
           echo "linux runner is alive"
           uname -a
+
+  mac:
+    # find out which macOS labels still resolve and start at all
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-14, macos-13, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - run: |
+          echo "runner ${{ matrix.os }} is alive"
+          sw_vers
+          uname -m
