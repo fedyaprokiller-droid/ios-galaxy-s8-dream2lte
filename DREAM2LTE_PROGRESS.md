@@ -2505,3 +2505,49 @@ download.  The download now stops if the last word of the window is not
 RAM, because that word is both the NVRAM's anchor and the firmware's
 shared-RAM marker.  The poll also rejects `0xFFFFFFFF` and requires the
 marker to sit inside `[rambase, rambase + ramsize)`.
+
+### 2026-12-13 - 0156 built: level 11 maps the RAM first (macOS pool note)
+
+`0156` fixes the two 0154 faults: the CR4 control registers now come
+from the wrapper (`BRCM_CR4_WRAP 0x18102000` + `0x408/0x800/0x804`)
+while CAP/BANKIDX stay at the core base `0x18002000`, and
+`download()` writes a different word to each of 24 offsets
+(`0`, `0x1000`, `0x80000`, then every `0x20000` up to
+`0x2F0000` plus `0x2CFFFC`) and reads it back before touching the
+firmware.  If `rambase + ramsize - 4` is still not RAM the download
+stops - that word is the NVRAM's anchor and the firmware's shared-RAM
+marker, so a wrong `ramsize` must not scatter anything.  The poll
+rejects `0xFFFFFFFF` too.
+
+Getting there cost a detour worth remembering: the first 0156 was
+generated with `git diff` in a tree where 0154 had been applied by
+`git apply` but not committed, so it silently contained all of 0154 -
+it applied to the 0153 base and failed at 0154+0156.  The fix is to
+stage the 0154 state (`git add -A`) and diff the edited tree against
+the index; the regenerated patch is 59+/9- and reproduces the intended
+file exactly after `0154`.
+
+CI was the other surprise.  Two `macos-15` (arm64) jobs queued for 15
+minutes and were then cancelled with no runner, `macos-14` was
+cancelled the second it started, while `macos-15-intel` got a runner
+at once (`ubuntu-latest` was fine).  githubstatus.com had no incident
+and the repo is public, so this is pool capacity: the workflow now
+defaults to `macos-15-intel` and the arm64 label is the fallback.
+
+Run 49140680806 (#72, `main` 9d52bf0, dispatched with
+`runner=macos-15-intel`) succeeded; the log shows
+`Applying patch .../0154`, `.../0155-dream2lte-wifi-blob.patch` and
+` .../0156` and `LSE instructions: 1`.  Kernel 17 987 232 B,
+SHA-256 `8E6266CF...1273` (+48 bytes over 0154's kernel).
+
+Image `out/BOOT-dream2lte-0156-wifi11-c8-1792m.img`, 17 704 976 B,
+SHA-256 `CC876483...24926`, payload 17 410 784 B
+`8152F46D...1E66`; cmdline 511 B, byte-identical to
+`out/cmdline-0156-wifi11.txt` at 63560 with a NUL right after, ends
+`wifi_pcie=11`.  Not flashed.
+
+Level 11 should answer two questions in one boot: where the CR4 really
+is (`ioctl/reset/status` must stop being `ffffffff`) and which
+offsets of BAR2 are RAM (the 24-line map).  If the map ends before
+`0x2CFFFC`, level 12 downloads with the real size and the NVRAM and
+marker move to the end of the writable block.
