@@ -2579,3 +2579,21 @@ intended file.
 What the 0154 log taught about log labels: the download path still
 prints `SWEET PCIE: 10:`, so on the level-11 boot the RAM-map lines
 carry a `10:` prefix even though the cmdline says `wifi_pcie=11`.
+
+### 2026-12-13 - 0157 built: the level arg reaches 11
+
+Run 49152250283 (#77, `main` 1bf290a, `macos-15-intel`) succeeded
+after three redispatches: `macos-15-intel` queued 15 minutes and was
+cancelled twice, then one run went through in 28 minutes of build time.
+The log shows `0154`, `0155-dream2lte-wifi-blob.patch` (849 156 B
+firmware, 6 423 B NVRAM), `0156` and `0157` applied, LSE 1.
+
+Kernel 17 987 232 B, SHA-256 `66FF271D...8CF9`; image
+`out/BOOT-dream2lte-0157-wifi11-c8-1792m.img` 17 704 976 B,
+SHA-256 `BF612544...8507`, payload `3E81C557...27B9`.  The cmdline
+is the same 511-byte file (`wifi_pcie=11`), verified at 63560.
+Not flashed.
+
+Note for the next dispatches: queueing is the bottleneck today.  A run
+that is `in_progress` must be left alone - redispatching cancels it
+through the concurrency group and wastes the whole build.
