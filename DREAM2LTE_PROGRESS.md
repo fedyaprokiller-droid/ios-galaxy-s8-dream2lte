@@ -2551,3 +2551,31 @@ is (`ioctl/reset/status` must stop being `ffffffff`) and which
 offsets of BAR2 are RAM (the 24-line map).  If the map ends before
 `0x2CFFFC`, level 12 downloads with the real size and the NVRAM and
 marker move to the end of the writable block.
+
+### 2026-12-13 - 0156 on the phone: level 11 never ran (boot arg rejected)
+
+`0156` was flashed to `sda7` (readback `CC876483...24926` matched)
+and iOS booted to SpringBoard with no panic - but the log
+(`logs/sweetlog-0156-wifi11.txt`) shows the level guard threw the arg
+away four times:
+
+```
+SWEET PCIE: boot arg wifi_pcie is 0x0000000b, reading it as 0
+SWEET PCIE: not a level, staying idle
+```
+
+Cause: `PE_parse_boot_argn` already parses the decimal string, so
+`wifi_pcie=11` arrives as `0x0B`.  The guard meant to catch packed
+ASCII (`"1\n"` = `0x0A31`) tested `level > 10`, treated `0x0B`
+as packed ASCII, found no digit in it and set the level to 0.  Nothing
+touched PCIe that boot; Wi-Fi stayed idle and iOS was unaffected.
+
+`0157-dreamlte-pcie-level-parse.patch` (5+/5-) changes the test to
+`level > 0xff`: a real level fits one byte, packed ASCII never does.
+The digit re-read still catches the trailing newline.  Verified that
+`0153 -> 0154 -> 0156 -> 0157` applies cleanly and reproduces the
+intended file.
+
+What the 0154 log taught about log labels: the download path still
+prints `SWEET PCIE: 10:`, so on the level-11 boot the RAM-map lines
+carry a `10:` prefix even though the cmdline says `wifi_pcie=11`.

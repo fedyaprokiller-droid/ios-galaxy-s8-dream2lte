@@ -1,0 +1,28 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index f2ff60a..68902ee 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -392,18 +392,18 @@ SweetPCIe::start(IOService *provider)
+ 
+ 	int level = 0;
+ 	if (!PE_parse_boot_argn("wifi_pcie", &level, sizeof(level)) || level < 1) {
+-		IOLog("SWEET PCIE: idle (boot with wifi_pcie=1 to look, 2 to read ELBI, 3 to bring the link up, 4 to read the endpoint, 5 for the BARs, 6 for the PCIe2 core's config, 7 for the chip, 8 for the CR4's TCM, 9 for the TCM window, 10 to download the firmware)\n");
++		IOLog("SWEET PCIE: idle (boot with wifi_pcie=1 to look, 2 to read ELBI, 3 to bring the link up, 4 to read the endpoint, 5 for the BARs, 6 for the PCIe2 core's config, 7 for the chip, 8 for the CR4's TCM, 9 for the TCM window, 10 to download the firmware, 11 to map the CR4 RAM)\n");
+ 		return false;
+ 	}
+ 
+ 	/*
+ 	 * A cmdline written with a trailing newline leaves the 0x0A in the
+ 	 * string: PE_parse_boot_argn copies the raw bytes, so "1\n" becomes
+-	 * 0x0A31 = 2609.  No real level is above 10, so read the decimal
+-	 * digits back; a stray newline must never turn a level-1 look into
+-	 * a level-3 power-on.
++	 * 0x0A31 = 2609.  A real level fits one byte, so read the decimal
++	 * digits back.  Anything above 0xff is packed ASCII (see 0156: a
++	 * level-11 run read 0x0B, found no digit and stayed idle).
+ 	 */
+-	if ((unsigned)level > 10) {
++	if ((unsigned)level > 0xff) {
+ 		unsigned raw = (unsigned)level, want = 0;
+ 		bool digits = false, newline = false;
+ 
