@@ -2597,3 +2597,38 @@ Not flashed.
 Note for the next dispatches: queueing is the bottleneck today.  A run
 that is `in_progress` must be left alone - redispatching cancels it
 through the concurrency group and wastes the whole build.
+
+### 2026-12-13 - 0157 on the phone: the CR4 is fixed, the RAM disappears in reset
+
+`0157` was flashed (readback `BF612544...8507`) and booted to
+SpringBoard, no panic; the arg now parses (`SWEET PCIE: level 11`).
+Logs: `logs/sweetlog-0157-wifi11.txt`, `sweet-pcie-0157-wifi11.txt`.
+
+The wrap fix works.  Before the halt, `ioctl 0x00000021` (CPUHALT |
+CLK) and `reset/status 0` - a live, clocked CR4.  After it,
+`ioctl 0x00000003` (CPUHALT | FGC) and `reset 1`.
+
+With the core held in reset, **every** spot in the BAR2 window reads
+`ffffffff`: `0 of 24 spots are writable`, and the download stops
+before touching anything (as designed).
+
+So the 0154 "success" at `0x180000` was the opposite state: the CR4
+was running, and only then does the window accept writes.  Asserting
+ARMCR4 RESET_CTL appears to power-gate the TCM away from the backplane
+on this chip, which is why `0x2CFFFC` read `ffffffff` back then too.
+
+### Level 12 plan
+
+Write the same 24-spot map in three CR4 states and log each one:
+
+1. live: `ioctl = CPUHALT | CLK`, `RESET_CTL = 0` (what 0154 had);
+2. halted but clocked: `ioctl = CPUHALT | FGC | CLK`, `RESET_CTL`
+   left at 0 - bcma's `ai_core_disable` does not assert reset;
+3. reset held: what 0157 did, for the record.
+
+Then download the firmware in whichever state exposes the full TCM,
+using the real size from the map rather than `0x2CFFFC`; only after
+the reset vector is in place, drop the reset and un-halt.  If no state
+exposes more than the first banks, the next suspects are the PCIe2
+core's backplane window (`0x18003000 + 0x120/0x124`) and the IDMA
+engine the firmware is supposed to bring up.
