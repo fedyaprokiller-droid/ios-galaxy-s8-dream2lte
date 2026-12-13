@@ -2202,3 +2202,20 @@ size for the firmware download.
 
 Phone state after the log pull: TWRP, 34%, discharging - left off/in
 recovery until it is on a charger.
+### 2026-12-13 - 0151 built: CI #65, whole-EROM dump, not flashed
+
+Push run 49105631715 (#65, `main` 0a2a95b) succeeded in 9 minutes;
+the job log shows `Applying patch: .../0151-dreamlte-pcie-erom.patch`
+(only the five known dxb upstream patches were skipped).  Kernel 17 118
+616 B, SHA-256 `272D46E3...9D607`, LSE count 1, in
+`out/ci-xnu-49105631715/`.
+
+Image: `out/BOOT-dream2lte-0151-wifi7-c8-1792m.img`, 16 836 624 B,
+SHA-256 `B8D60D1E...9E0B25`; payload `33492241...4DE88`.  Same
+510-byte cmdline at 63560, NUL at 64070, ends `wifi_pcie=7` (checked
+byte for byte).
+
+Not flashed: the phone sat in TWRP at 34%, discharging, so it waits for
+a charger.  0151 changes nothing but the dump length: the EROM is read
+as 128 words instead of 16, so the ARM CR4 and the rest of the core
+list come back in the same boot.
