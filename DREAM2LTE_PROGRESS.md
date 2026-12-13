@@ -2430,3 +2430,39 @@ Committing it is out (the firmware folder is gitignored on purpose and
 these are Broadcom's binaries); options are a GitHub release asset that
 the workflow downloads, or a generated patch kept out of git.  Decide
 before 0154 is built.
+### 2026-12-13 - 0154 built: level 10 downloads the firmware (release assets)
+
+The two blobs now live as assets of the public release `fw-dream2lte`
+(`bcmdhd_sta.bin_b0` 849 156 B, `nvram.txt_a0` 6 423 B), deliberately
+outside git.  `tools/dreamlte/make-firmware-patch.py` turns them into
+`dxb/patches/0155-dream2lte-wifi-blob.patch`, which adds
+`iokit/Kernel/arm/SweetWiFiBlob.h` (5 240 937 B patch, 53 485 lines);
+the xnu workflow downloads the assets and generates the patch before
+Build.
+
+CI push run 49122388854 (#68, `main` 7bcf3a3) succeeded; the log shows
+the generator (`849156 bytes firmware, 6423 bytes NVRAM`) and
+`Applying patch .../0154...` and `.../0155-dream2lte-wifi-blob.patch`.
+Kernel 17 987 184 B, SHA-256 `45F0A10D...1514B8E`, LSE count 1 (the
++849 KB is the embedded firmware), in `out/ci-xnu-49122388854/`.
+
+Image: `out/BOOT-dream2lte-0154-wifi10-c8-1792m.img`, 17 704 976 B,
+SHA-256 `721FC98E...3864B3`; payload `6EF2A411...385A0B`.  Cmdline is
+511 bytes (up from 510 because of the two-digit level), checked byte
+for byte at 63560, NUL right after, ends `wifi_pcie=10`; guard is now
+`> 10`.
+
+Level 10 is the first write to the chip and follows
+`brcmf_pcie_download_fw_nvram()` / `brcmf_chip_ai_resetcore()`:
+
+1. halt the CR4 and hold it in reset (IOCTL 0x18102408 = 0x23,
+   RESET_CTL 0x18102800 = 1);
+2. write 0x5A5AA5A5 to BAR2+0x180000 and read it back; a mismatch
+   stops the run before anything is downloaded;
+3. copy the 849 156-byte firmware to BAR2+0x180000, clear
+   BAR2+0x2CFFFC (the shared-RAM marker), put the NVRAM at
+   BAR2+0x2CE6E9;
+4. write the reset vector 0xB83EF170 to BAR2+0 (not to rambase);
+5. drop the reset, un-halt, then poll BAR2+0x2CFFFC for up to 2 s.
+
+Not flashed.  Flash after the user's word, boot with `wifi_pcie=10`.
