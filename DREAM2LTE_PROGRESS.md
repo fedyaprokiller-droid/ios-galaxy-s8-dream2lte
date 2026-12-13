@@ -2219,3 +2219,40 @@ Not flashed: the phone sat in TWRP at 34%, discharging, so it waits for
 a charger.  0151 changes nothing but the dump length: the EROM is read
 as 128 words instead of 16, so the ARM CR4 and the rest of the core
 list come back in the same boot.
+### 2026-12-13 - 0151 on the phone: the whole core list (128 words)
+
+Flashed `out/BOOT-dream2lte-0151-wifi7-c8-1792m.img` to `sda7`
+(readback `B8D60D1E...9E0B25`) and booted with `wifi_pcie=7`.  iOS
+reached SpringBoard, no panic (`exec DumpPanic` in the log is the
+daemon, not a panic).  Logs `logs/sweetlog-0151-wifi7.txt`, 95 PCIe
+lines in `logs/sweet-pcie-0151-wifi7.txt`.
+
+`tools/dreamlte/decode-erom.py` on the 128 words gives the map:
+
+```
+0800 chipcommon  rev 3e  base 18000000  wrap 18100000
+0812 802.11 (d11) rev 3d base 18001000  wrap 18101000
+083e ARM CR4     rev 0d  base 18002000  wrap 18102000
+083c PCIe2       rev 17  base 18003000  wrap 18103000
+0812 802.11 #2   rev 3d  base 18004000  wrap 18104000
+0829 SDIO dev    rev 17  base 18005000  wrap 18105000
+0840 GCI         rev 0c  base 18010000
+0827 PMU         rev 21  base 18012000
+083b PHY AC      rev 28  wrap 18114000
+```
+
+The 0x841/0x84a components at 0x18013000..0x1801C000 have no master
+or slave ports and are skipped by brcmfmac; the tail (after word 128)
+has ARM-designer components (0x240, 0x135, 0x367/0x366, 0x301, 0xFFF)
+with wrappers at 0x1810C000/0x18112000/0x18113000/0x18200000.  The
+EROM therefore does not end inside the 512 bytes - the next dump should
+be 1 KB.
+
+Two d11 cores (0x18001000 and 0x18004000) and the SDIO core 0x829 are
+what the EROM says; brcmfmac's d11 unit 0 is the first one.
+
+The vendor STA firmware starts with `70 F1 3E B8` (0xB83EF170, ARM
+code); the TCM's first word is 0xB83EF000 - close, but not the same
+image start.  0152 should read the CR4 CAP/BANKIDX/BANKINFO pair to get
+the real TCM size, and TCM at BAR2+0x180000 (the 43602's rambase) to
+see whether the firmware image lives there.
