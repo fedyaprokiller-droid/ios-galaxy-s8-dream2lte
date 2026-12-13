@@ -1,0 +1,131 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index aedba1b..aedba1c 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * SweetPCIe, patches 0145 to 0151: Exynos 8895 PCIe channel 0, the one
++ * SweetPCIe, patches 0145 to 0152: Exynos 8895 PCIe channel 0, the one
+  * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+@@ -123,5 +123,5 @@
+ #define PCIE_BAR0_WIN           0x10000
+ #define PCIE_BAR0_SIZE          0x8000          /* the chip's register window, 32 KB */
+-#define PCIE_TCM_PROBE_SIZE     0x1000
++#define PCIE_TCM_PROBE_SIZE     0x300000        /* map all 3 MB: the TCM and the firmware offset */
+ 
+ /*
+@@ -147,6 +147,14 @@
+ #define BRCM_CC_EROM            0xFC            /* the core list's pointer */
+ #define BRCM_CC_DUMP_WORDS      16
+-#define BRCM_EROM_DUMP_WORDS    128           /* the whole list, not just its head */
++#define BRCM_EROM_DUMP_WORDS    256           /* the whole list, not just its head */
++#define BRCM_CR4_BASE           0x18002000u   /* ARM CR4, from the EROM */
++#define BRCM_CR4_CAP            0x04
++#define BRCM_CR4_BANKIDX        0x40
++#define BRCM_CR4_BANKINFO       0x44
++#define BRCM_CR4_BSZ_MASK       0x7F
++#define BRCM_CR4_BSZ_MULT       8192
++#define BRCM_CR4_BLK_1K         0x200
++#define BRCM_TCM_RAMBASE        0x180000      /* the 4360 family's firmware offset in TCM */
+ 
+ #define ELBI_SW_WAKE            0x018
+ #define ELBI_APP_LTSSM_ENABLE   0x02C
+@@ -229,7 +237,8 @@
+ 	void cfg_wr(uint32_t off, uint32_t value);
+ 	uint32_t bar0_rd(uint32_t off);
+ 	void bar0_wr(uint32_t off, uint32_t value);
+ 	uint32_t bp_rd(uint32_t addr);
++	void bp_wr(uint32_t addr, uint32_t value);
+ 	uint32_t ccb_cfg_rd(uint32_t off);
+ 
+ 	vm_offset_t fPmu;
+@@ -371,9 +380,9 @@
+ 	 * A cmdline written with a trailing newline leaves the 0x0A in the
+ 	 * string: PE_parse_boot_argn copies the raw bytes, so "1\n" becomes
+-	 * 0x0A31 = 2609.  No real level is above 7, so read the decimal
++	 * 0x0A31 = 2609.  No real level is above 8, so read the decimal
+ 	 * digits back; a stray newline must never turn a level-1 look into
+ 	 * a level-3 power-on.
+ 	 */
+-	if ((unsigned)level > 7) {
++	if ((unsigned)level > 8) {
+ 		unsigned raw = (unsigned)level, want = 0;
+ 		bool digits = false, newline = false;
+@@ -1104,7 +1113,15 @@
+ 	cfg_wr(BRCM_BAR0_WINDOW_CFG, addr & ~0xfffu);
+ 	IODelay(10);
+ 	return bar0_rd(addr & 0xfffu);
+ }
+ 
++void
++SweetPCIe::bp_wr(uint32_t addr, uint32_t value)
++{
++	cfg_wr(BRCM_BAR0_WINDOW_CFG, addr & ~0xfffu);
++	IODelay(10);
++	bar0_wr(addr & 0xfffu, value);
++}
++
+ /*
+  * The PCIe2 core's own configuration space, through its 0x120/0x124
+@@ -1205,5 +1222,59 @@
+ 	IOLog("SWEET PCIE: 7: TCM, BAR2's first words at %08x (read-only)\n", PCIE_MEM_PHYS);
+ 	IOLog("SWEET PCIE: 7: %08x: %08x %08x %08x %08x\n", PCIE_MEM_PHYS,
+ 	    REG_RD(fTcm, 0x0), REG_RD(fTcm, 0x4), REG_RD(fTcm, 0x8),
+ 	    REG_RD(fTcm, 0xC));
++
++	/*
++	 * Level 8: the ARM CR4's own size registers, read the way
++	 * brcmf_chip_tcm_ramsize() does (chip.c): CAP says how many TCM
++	 * banks the A and B groups have, BANKIDX picks one, BANKINFO gives
++	 * its size.  The TCM itself is BAR2; the firmware image lands at
++	 * BAR2 + 0x180000 on the 4360 family, so the same words are also
++	 * read there (read-only).
++	 */
++	uint32_t cr4cap = bp_rd(BRCM_CR4_BASE + BRCM_CR4_CAP);
++	uint32_t nab = cr4cap & 0xfu;
++	uint32_t nbb = (cr4cap >> 4) & 0xfu;
++	uint32_t totb = nab + nbb;
++	uint32_t tcm = 0;
++
++	IOLog("SWEET PCIE: 8: CR4 at %08x, CAP %08x: %u A banks, %u B banks\n",
++	    BRCM_CR4_BASE, cr4cap, nab, nbb);
++	if (cr4cap != 0 && cr4cap != 0xffffffffu && totb <= 16) {
++		for (uint32_t idx = 0; idx < totb; idx++) {
++			bp_wr(BRCM_CR4_BASE + BRCM_CR4_BANKIDX, idx);
++			IODelay(10);
++			uint32_t info = bp_rd(BRCM_CR4_BASE + BRCM_CR4_BANKINFO);
++			uint32_t blk = BRCM_CR4_BSZ_MULT;
++			uint32_t bank;
++
++			if (info & BRCM_CR4_BLK_1K)
++				blk >>= 3;
++			bank = ((info & BRCM_CR4_BSZ_MASK) + 1) * blk;
++			tcm += bank;
++			IOLog("SWEET PCIE: 8: bank %u: info %08x, %u bytes\n",
++			    idx, info, bank);
++		}
++	}
++	IOLog("SWEET PCIE: 8: TCM %u bytes (%u KB), the firmware offset is %08x\n",
++	    tcm, tcm / 1024, BRCM_TCM_RAMBASE);
++
++	if (tcm >= 0x1000 && tcm <= PCIE_MEM_APERTURE) {
++		uint32_t spots[4] = { 0x0, 0x100, BRCM_TCM_RAMBASE,
++		    BRCM_TCM_RAMBASE + 0x100 };
++
++		for (int i = 0; i < 4; i++) {
++			uint32_t at = spots[i];
++
++			if (at + 0x10 <= tcm)
++				IOLog("SWEET PCIE: 8: tcm %08x: %08x %08x %08x %08x\n",
++				    at, REG_RD(fTcm, at + 0x0),
++				    REG_RD(fTcm, at + 0x4),
++				    REG_RD(fTcm, at + 0x8),
++				    REG_RD(fTcm, at + 0xC));
++		}
++	} else {
++		IOLog("SWEET PCIE: 8: TCM size %u is not plausible, only the first words are read\n",
++		    tcm);
++	}
+ }
