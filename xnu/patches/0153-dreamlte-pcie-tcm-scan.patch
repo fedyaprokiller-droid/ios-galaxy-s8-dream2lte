@@ -1,0 +1,122 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index fd56671..3e20cca 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * SweetPCIe, patches 0145 to 0152: Exynos 8895 PCIe channel 0, the one
++ * SweetPCIe, patches 0145 to 0153: Exynos 8895 PCIe channel 0, the one
+  * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+@@ -154,7 +154,9 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define BRCM_CR4_BSZ_MASK       0x7F
+ #define BRCM_CR4_BSZ_MULT       8192
+ #define BRCM_CR4_BLK_1K         0x200
+-#define BRCM_TCM_RAMBASE        0x180000      /* the 4360 family's firmware offset in TCM */
++#define BRCM_TCM_RAMBASE        0x180000      /* where the ARM sees its TCM, a backplane address */
++#define BRCM_FW_SIG             0xB83EF170u   /* bcmdhd_sta.bin_b0's first word: 70 f1 3e b8 */
++#define BRCM_TCM_SPOTS          8
+ 
+ #define ELBI_SW_WAKE            0x018
+ #define ELBI_APP_LTSSM_ENABLE   0x02C
+@@ -372,18 +374,18 @@ SweetPCIe::start(IOService *provider)
+ 
+ 	int level = 0;
+ 	if (!PE_parse_boot_argn("wifi_pcie", &level, sizeof(level)) || level < 1) {
+-		IOLog("SWEET PCIE: idle (boot with wifi_pcie=1 to look, 2 to read ELBI, 3 to bring the link up, 4 to read the endpoint, 5 for the BARs, 6 for the PCIe2 core's config, 7 for the chip)\n");
++		IOLog("SWEET PCIE: idle (boot with wifi_pcie=1 to look, 2 to read ELBI, 3 to bring the link up, 4 to read the endpoint, 5 for the BARs, 6 for the PCIe2 core's config, 7 for the chip, 8 for the CR4's TCM, 9 for the TCM window)\n");
+ 		return false;
+ 	}
+ 
+ 	/*
+ 	 * A cmdline written with a trailing newline leaves the 0x0A in the
+ 	 * string: PE_parse_boot_argn copies the raw bytes, so "1\n" becomes
+-	 * 0x0A31 = 2609.  No real level is above 8, so read the decimal
++	 * 0x0A31 = 2609.  No real level is above 9, so read the decimal
+ 	 * digits back; a stray newline must never turn a level-1 look into
+ 	 * a level-3 power-on.
+ 	 */
+-	if ((unsigned)level > 8) {
++	if ((unsigned)level > 9) {
+ 		unsigned raw = (unsigned)level, want = 0;
+ 		bool digits = false, newline = false;
+ 
+@@ -1228,9 +1230,10 @@ SweetPCIe::chip(void)
+ 	 * Level 8: the ARM CR4's own size registers, read the way
+ 	 * brcmf_chip_tcm_ramsize() does (chip.c): CAP says how many TCM
+ 	 * banks the A and B groups have, BANKIDX picks one, BANKINFO gives
+-	 * its size.  The TCM itself is BAR2; the firmware image lands at
+-	 * BAR2 + 0x180000 on the 4360 family, so the same words are also
+-	 * read there (read-only).
++	 * its size.  The TCM itself is mapped into BAR2 at BRCM_TCM_RAMBASE,
++	 * which is a backplane address (0x180000 on the 4360 family), not an
++	 * offset inside the 1344 KB the CR4 just reported, so level 9 reads
++	 * that window with the 3 MB aperture as the bound.
+ 	 */
+ 	uint32_t cr4cap = bp_rd(BRCM_CR4_BASE + BRCM_CR4_CAP);
+ 	uint32_t nab = cr4cap & 0xfu;
+@@ -1259,24 +1262,47 @@ SweetPCIe::chip(void)
+ 	IOLog("SWEET PCIE: 8: TCM %u bytes (%u KB), the firmware offset is %08x\n",
+ 	    tcm, tcm / 1024, BRCM_TCM_RAMBASE);
+ 
+-	if (tcm >= 0x1000 && tcm <= PCIE_MEM_APERTURE) {
+-		uint32_t spots[4] = { 0x0, 0x100, BRCM_TCM_RAMBASE,
+-		    BRCM_TCM_RAMBASE + 0x100 };
++	/*
++	 * Level 9: where the firmware image lives.  The window is read at
++	 * the head of the BAR2 aperture, at the ARM's TCM address and just
++	 * past it, then the whole 3 MB is searched for the vendor image's
++	 * first word.  bcmdhd_sta.bin_b0 starts with 70 f1 3e b8, which is
++	 * 0xB83EF170 read as a word; if it is in the TCM, the download at
++	 * level 10 needs no guess about the offset.
++	 */
++	uint32_t spots[BRCM_TCM_SPOTS] = {
++		0x0, 0x100, 0x1000, BRCM_TCM_RAMBASE,
++		BRCM_TCM_RAMBASE + 0x100, BRCM_TCM_RAMBASE + 0x1000,
++		BRCM_TCM_RAMBASE + 0x10000, BRCM_TCM_RAMBASE + 0x140000
++	};
+ 
+-		for (int i = 0; i < 4; i++) {
+-			uint32_t at = spots[i];
+-
+-			if (at + 0x10 <= tcm)
+-				IOLog("SWEET PCIE: 8: tcm %08x: %08x %08x %08x %08x\n",
+-				    at, REG_RD(fTcm, at + 0x0),
+-				    REG_RD(fTcm, at + 0x4),
+-				    REG_RD(fTcm, at + 0x8),
+-				    REG_RD(fTcm, at + 0xC));
+-		}
+-	} else {
+-		IOLog("SWEET PCIE: 8: TCM size %u is not plausible, only the first words are read\n",
+-		    tcm);
++	for (uint32_t i = 0; i < BRCM_TCM_SPOTS; i++) {
++		uint32_t at = spots[i];
++
++		if (at + 0x10 <= PCIE_MEM_SIZE)
++			IOLog("SWEET PCIE: 9: tcm %08x: %08x %08x %08x %08x\n",
++			    at, REG_RD(fTcm, at + 0x0),
++			    REG_RD(fTcm, at + 0x4),
++			    REG_RD(fTcm, at + 0x8),
++			    REG_RD(fTcm, at + 0xC));
++	}
++
++	uint32_t hits = 0;
++
++	for (uint32_t off = 0; off + 0x10 <= PCIE_MEM_SIZE; off += 4) {
++		if (REG_RD(fTcm, off) != BRCM_FW_SIG)
++			continue;
++		IOLog("SWEET PCIE: 9: firmware signature at BAR2 + %08x\n", off);
++		IOLog("SWEET PCIE: 9: %08x: %08x %08x %08x %08x\n", off,
++		    REG_RD(fTcm, off + 0x0), REG_RD(fTcm, off + 0x4),
++		    REG_RD(fTcm, off + 0x8), REG_RD(fTcm, off + 0xC));
++		if (++hits >= 4)
++			break;
+ 	}
++	if (hits == 0)
++		IOLog("SWEET PCIE: 9: no firmware signature in the 3 MB window\n");
++	IOLog("SWEET PCIE: 9: done, %u signature(s), TCM %u KB\n", hits,
++	    tcm / 1024);
+ }
+ 
+ void
