@@ -70,6 +70,24 @@ jobs:
           fi
           ls dxb/patches
 
+      - name: Wi-Fi firmware blobs from the release
+        # The BCM4361 station firmware and the board NVRAM are Broadcom's
+        # binaries and stay out of git; they live as assets of the
+        # fw-dream2lte release and become a patch here, so build.sh applies
+        # them like every other Sweet patch.
+        run: |
+          set -e
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/fw-dream2lte"
+          curl -fsSL -H "Authorization: Bearer ${{ github.token }}" \
+            -o "$RUNNER_TEMP/bcmdhd_sta.bin_b0" "$base/bcmdhd_sta.bin_b0"
+          curl -fsSL -H "Authorization: Bearer ${{ github.token }}" \
+            -o "$RUNNER_TEMP/nvram.txt_a0" "$base/nvram.txt_a0"
+          ls -l "$RUNNER_TEMP/bcmdhd_sta.bin_b0" "$RUNNER_TEMP/nvram.txt_a0"
+          python3 tools/dreamlte/make-firmware-patch.py \
+            "$RUNNER_TEMP/bcmdhd_sta.bin_b0" "$RUNNER_TEMP/nvram.txt_a0" \
+            dxb/patches/0155-dream2lte-wifi-blob.patch
+          ls -l dxb/patches/0155-dream2lte-wifi-blob.patch
+
       - name: Deps
         timeout-minutes: 20
         env:
