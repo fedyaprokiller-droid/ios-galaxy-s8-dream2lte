@@ -2146,3 +2146,20 @@ words through BAR2.  `xnu/patches/0150-dreamlte-pcie-chip.patch`
 "The job was not acquired by Runner ... capacity constraints"; an Intel
 dispatch, run 62, was cancelled the same way - CI has to be retried
 when the hosted macOS pool is back).
+### 2026-12-13 - 0150 built: CI #64, image ready, not flashed
+
+The macOS hosted pool was back: dispatch run 49100869526 (#64, `main`
+d0fd579) succeeded in 8.5 minutes.  Kernel
+`kernel.development.a5xelte`, 17 118 616 B, SHA-256
+`A7E88FB5...F35D65`, LSE count 1, in `out/ci-xnu-49100869526/`.
+
+Image: `out/BOOT-dream2lte-0150-wifi7-c8-1792m.img`, 16 836 624 B,
+SHA-256 `BCD605F2...D987`; payload 16 542 176 B,
+`64CFB7FA...DB82A`.  The cmdline is 510 bytes at 63560, NUL at 64070,
+ends `wifi_pcie=7` (checked byte for byte).
+
+Not flashed: waiting for the word.  Level 7 moves BAR0 to bus
+0x11C00000, gives BAR2 the whole 0x11800000 window, turns memory
+decoding on (bus mastering off), and reads chipcommon (chip id,
+capabilities, EROM) and the first TCM words through the config-0x80
+window.
