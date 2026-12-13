@@ -1,0 +1,26 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index aedba1b..aedba1c 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * SweetPCIe, patches 0145 to 0150: Exynos 8895 PCIe channel 0, the one
++ * SweetPCIe, patches 0145 to 0151: Exynos 8895 PCIe channel 0, the one
+  * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+@@ -44,5 +44,5 @@
+  *      id (the BCM4361 is 0x4347 or 0x4361), its capabilities, and the
+- *      EROM pointer with the first words of the core list.  The first
++ *      EROM pointer with the words of the core list.  The first
+  *      word of BAR2 (the TCM) is read too, read-only, to show that the
+  *      window reaches the chip's RAM.
+  */
+@@ -147,6 +147,6 @@
+ #define BRCM_CC_EROM            0xFC            /* the core list's pointer */
+ #define BRCM_CC_DUMP_WORDS      16
+-#define BRCM_EROM_DUMP_WORDS    16
++#define BRCM_EROM_DUMP_WORDS    128           /* the whole list, not just its head */
+ 
+ #define ELBI_SW_WAKE            0x018
+ #define ELBI_APP_LTSSM_ENABLE   0x02C

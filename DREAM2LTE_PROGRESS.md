@@ -2163,3 +2163,42 @@ Not flashed: waiting for the word.  Level 7 moves BAR0 to bus
 decoding on (bus mastering off), and reads chipcommon (chip id,
 capabilities, EROM) and the first TCM words through the config-0x80
 window.
+### 2026-12-13 - 0150 on the phone: level 7 read the chip (BCM4361 rev 3)
+
+Flashed `out/BOOT-dream2lte-0150-wifi7-c8-1792m.img` to `sda7`
+(readback `BCD605F2...D987`) and booted with `wifi_pcie=7`.  iOS
+reached SpringBoard; the log ends with the SpringBoard surface and a
+`locationd` crash (the usual one), no panic, no PCIe error.  Logs
+`logs/sweetlog-0150-wifi7.txt`, 67 PCIe lines in
+`logs/sweet-pcie-0150-wifi7.txt`.
+
+What the hardware said:
+
+- BAR2 4 MB decode at 0x11800000, 3 MB reachable; BAR0 32 KB at bus
+  0x11C00000 through the 64 KB region 2 (0 retries); memory decoding
+  on, bus mastering off.
+- The BAR0 window (config 0x80) read back as 0x18003000, the PCIe2
+  config 0x4E0 as 0x00000017, and chipcommon through the window:
+  `10034361 58400009 00000028 00000000` - chip id 0x4361, revision 3,
+  package 0, AXI backplane; capabilities 0x58400009, cap ext 0x44e.
+- EROM pointer 0x18111000; the first 16 words read cleanly.
+- BAR2/TCM at 0x11800000 reads `b83ef000` - the window really is the
+  chip's RAM.
+
+The EROM decodes (a direct port of brcmf_chip_dmp_erom_scan() and
+brcmf_chip_dmp_get_regaddr(), now `tools/dreamlte/decode-erom.py`):
+
+```
+core 0800 chipcommon    rev 3e  base 18000000  wrap 18100000
+core 0812 802.11 (d11)  rev 3d  base 18001000  wrap 18101000
+```
+
+The 17th word starts component 0x83E (ARM CR4); the 16-word dump ends
+right there, so the CR4, PCIe2, PHY and PMU cores are still unread.
+0151 only widens the dump to 128 words (512 bytes, the whole list) and
+keeps the cmdline at `wifi_pcie=7`; the core bases then come from the
+same decoder, and the CR4's CAP/BANKIDX/BANKINFO registers give the TCM
+size for the firmware download.
+
+Phone state after the log pull: TWRP, 34%, discharging - left off/in
+recovery until it is on a charger.
