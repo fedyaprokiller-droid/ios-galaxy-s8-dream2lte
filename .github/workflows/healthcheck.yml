@@ -1,0 +1,16 @@
+name: healthcheck
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/healthcheck.yml"
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          echo "linux runner is alive"
+          uname -a
