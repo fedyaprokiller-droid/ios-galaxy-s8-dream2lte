@@ -2347,3 +2347,32 @@ already wrote it).
 Only after the image location and the CR4 boot address are known does
 level 10 do a firmware download (halt CR4, write TCM, release, poll
 the shared-RAM handshake).
+### 2026-12-13 - 0153 built: level 9 finds the firmware in the TCM window
+
+CI push run 49116125784 (#67, `main` 4a4b862) succeeded in 10 minutes;
+the log shows `Applying patch: .../0153-dreamlte-pcie-tcm-scan.patch`.
+Kernel 17 118 712 B, SHA-256 `13FA271E...F159CC2E`, LSE count 1, in
+`out/ci-xnu-49116125784/`.
+
+Image: `out/BOOT-dream2lte-0153-wifi9-c8-1792m.img`, 16 836 624 B,
+SHA-256 `18CA7DF7...4C031C0`; payload `D437A057...86124D00`.  Cmdline
+510 bytes at 63560, NUL at 64070, ends `wifi_pcie=9` (byte-checked);
+the boot-arg guard is now `> 9`.
+
+What 0153 does (all read-only, level 9 also re-runs the 0152 CR4 block):
+
+- the 0152 guard is fixed: the TCM window is BAR2, whose reachable size
+  is 3 MB (`PCIE_MEM_SIZE`), not the 1344 KB the CR4 reports, so the
+  words at `0x180000` are finally read instead of skipped;
+- reads eight spots: `0x0`, `0x100`, `0x1000`, `0x180000`,
+  `0x180100`, `0x181000`, `0x190000`, `0x2C0000`;
+- searches the whole 3 MB window for `0xB83EF170` (the first word of
+  `bcmdhd_sta.bin_b0`, bytes `70 f1 3e b8`), stops after four hits, and
+  prints each hit with the next three words.  This settles where the
+  vendor firmware image lives and whether the CR4's TCM is at
+  `0x180000` at all.
+
+The scan is 786 432 MMIO reads, so the boot will pause for a moment at
+level 9; that is expected.
+
+Not flashed.  Flash after the user's word, boot with `wifi_pcie=9`.
