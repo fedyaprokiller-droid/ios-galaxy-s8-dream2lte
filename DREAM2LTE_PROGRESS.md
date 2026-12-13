@@ -2285,3 +2285,65 @@ much TCM the 4361 really has, which is what the firmware download needs.
 
 Not flashed: phone was powered off at 32% after the 0151 test.  Flash
 after charging, boot with wifi_pcie=8.
+### 2026-12-13 - 0152 on the phone: the EROM ends, the TCM is 1344 KB
+
+Flashed `out/BOOT-dream2lte-0152-wifi8-c8-1792m.img` to `sda7`
+(readback `49B73070...FDA15C`, matches) and booted with `wifi_pcie=8`.
+iOS reached SpringBoard, no panic.  Logs `logs/sweetlog-0152-wifi8.txt`,
+144 PCIe lines in `logs/sweet-pcie-0152-wifi8.txt`.
+
+The full core list (256 words) now ends properly, `0x0000000f` is the
+EOT word at `0x18111210`, so the EROM is 0x214 bytes:
+
+```
+0800 chipcommon  rev 3e  base 18000000  wrap 18100000
+0812 802.11 (d11) rev 3d base 18001000  wrap 18101000
+083e ARM CR4      rev 0d  base 18002000  wrap 18102000
+083c PCIe2        rev 17  base 18003000  wrap 18103000
+0812 802.11 #2    rev 3d  base 18004000  wrap 18104000
+0829 SDIO dev     rev 17  base 18005000  wrap 18105000
+0840 GCI          rev 0c  base 18010000
+0827 PMU          rev 21  base 18012000
+083b PHY AC       rev 28  wrap 18114000
+0240 (ARM DAP)           wrap 1810c000
+0135 (ARM)               wrap 18112000
+0135 (ARM)               wrap 18113000
+0fff (end marker)  base 1810e000  wrap 1810d000
+13 cores, EOT
+```
+
+The ARM CR4 answers: `CAP 00011a85` = 5 A banks + 8 B banks,
+13 banks, sizes `00108c0f` (128 KB) and `00088c07` (64 KB),
+total **1376256 bytes = 1344 KB**.
+
+That immediately kills the 43602 guess: 1344 KB = `0x150000`, so
+`0x180000` is not a size and `brcmf_chip_tcm_rambase()` would not
+accept it as an offset inside the SRAM.  Upstream Linux has no 4361
+case at all - it returns `INVALID_RAMBASE`.  The 0x180000 value for
+43602/4371 is a backplane address (where the ARM sees its TCM), not
+the SRAM size, so the same address may still be right for the 4361;
+0152 checked `at + 0x10 <= tcm` as if it were an offset, so the
+`0x180000` words were skipped.  That check was wrong.
+
+What the log does show: BAR2 word 0 is `b83ef000`, and byte 0x100 is
+real ARM code (`3800f9af f06fbf18 b00f0000 8ff0e8bd`).  The vendor STA
+firmware starts with `70 f1 3e b8` = `0xB83EF170`, which is
+`0xB83EF000 + 0x170` - close, but not the same word, so the SRAM is
+not holding the vendor image at offset 0 as-is (or something else
+already wrote it).
+
+### 0153 plan
+
+- read the TCM at `BAR2 + 0x180000`, `+0x180010`, `+0x181000`,
+  `+0x1C0000`, `+0x200000` with the guard changed to the 3 MB aperture,
+  not to the measured SRAM size;
+- scan BAR2 (3 MB) for the little-endian word `0xB83EF170` (the STA
+  firmware's first word) and for the u32 pair at its start, printing
+  every hit; that settles where the firmware image lives;
+- read the ARM CR4 reset vector / boot address if it is exposed
+  (`0x18002000 + 0x00`), and the chipcommon `0x0C` (reset vector);
+- still no writes: level 9 is read-only like 7 and 8.
+
+Only after the image location and the CR4 boot address are known does
+level 10 do a firmware download (halt CR4, write TCM, release, poll
+the shared-RAM handshake).
