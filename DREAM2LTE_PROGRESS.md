@@ -2376,3 +2376,57 @@ The scan is 786 432 MMIO reads, so the boot will pause for a moment at
 level 9; that is expected.
 
 Not flashed.  Flash after the user's word, boot with `wifi_pcie=9`.
+### 2026-12-13 - 0153 on the phone: the TCM is empty, no vendor image anywhere
+
+Flashed `out/BOOT-dream2lte-0153-wifi9-c8-1792m.img` to `sda7`
+(readback `18CA7DF7...4C031C0`, matches) and booted with `wifi_pcie=9`.
+iOS reached SpringBoard, no panic.  Logs `logs/sweetlog-0153-wifi9.txt`,
+152 PCIe lines in `logs/sweet-pcie-0153-wifi9.txt`.
+
+The eight spot reads and the 3 MB signature scan:
+
+```
+tcm 00000000: b83ef000 00000000 00000000 00000000
+tcm 00000100: 3800f9af f06fbf18 b00f0000 8ff0e8bd   (ARM code)
+tcm 00001000: 47704608 4ff0e92d 4698b095 460f4681   (Thumb-2 code)
+tcm 00180000: 584a06b7 454cabdc 0c1821c3 c64b53fb   (random)
+tcm 00180100: db70f31c 99dabaed 5bbce5cf bdbf4dfc
+tcm 00181000: 5edf3f6f 6567facd 7ebd99cd 66348b37
+tcm 00190000: 59b7521b e2815431 50261012 04054025
+tcm 002c0000: ffffffff ffffffff ffffffff ffffffff
+9: no firmware signature in the 3 MB window
+```
+
+Conclusions:
+
+- BAR2's low 1344 KB is real code, but it is **not** `bcmdhd_sta.bin_b0`
+  (that file's `0x100` is `dd ff 19 00`, the TCM's is `3800f9af`).  The
+  words at `0x180000` and above are uninitialised SRAM (random), and
+  `0x2C0000` reads as all ones.
+- So the vendor firmware is not resident in the TCM before the driver
+  loads it.  There is nothing to find: level 10 has to download it.
+- `0x180000` is therefore the plausible `rambase` for the 4361 (same as
+  the 43602 family): the ARM's TCM starts there, the low 1344 KB at
+  `0x0` is the chip's own boot code, not writable RAM.  This also
+  explains why `ramsize - 4` lands at `0x2CFFFC`, inside the aperture.
+
+### Level 10 plan
+
+1. read the CR4 control (`0x18002000 + 0x00`) and halt the CPU
+   (ARMCR4 `CPUHALT`) if it is not already halted;
+2. write `0x5A5AA5A5` to `BAR2 + 0x180000` and to `BAR2 + 0x2CF000`,
+   read both back, and only continue if the values match - that proves
+   the RAM at `rambase` is writable before 850 KB are pushed into it;
+3. download `bcmdhd_sta.bin_b0` (849 156 B) at `rambase`, zero
+   `rambase + ramsize - 4`, put `nvram.txt` at
+   `rambase + ramsize - nvram_len` (6423 B), read the shared-RAM word
+   back, then start the CR4 with the image's first word (`0xB83EF170`)
+   as the reset vector, the way `brcmf_pcie_download_fw_nvram()` does;
+4. poll the last word for the firmware's shared-RAM address, then read
+   the shared-info block (version 5..7, ring buffers).
+
+Open question for step 3: how the 849 KB blob reaches the CI build.
+Committing it is out (the firmware folder is gitignored on purpose and
+these are Broadcom's binaries); options are a GitHub release asset that
+the workflow downloads, or a generated patch kept out of git.  Decide
+before 0154 is built.
