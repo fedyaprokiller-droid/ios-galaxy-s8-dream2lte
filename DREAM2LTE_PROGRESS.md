@@ -2256,3 +2256,32 @@ code); the TCM's first word is 0xB83EF000 - close, but not the same
 image start.  0152 should read the CR4 CAP/BANKIDX/BANKINFO pair to get
 the real TCM size, and TCM at BAR2+0x180000 (the 43602's rambase) to
 see whether the firmware image lives there.
+### 2026-12-13 - 0152 built: level 8 (CR4 TCM size), not flashed
+
+CI push run 49109111445 (#66, `main` 5f41ea7) succeeded in 9.5
+minutes; the log shows `Applying patch: .../0152-dreamlte-pcie-tcm.patch`.
+Kernel 17 118 656 B, SHA-256 `59134A35...E4A6AA`, LSE count 1, in
+`out/ci-xnu-49109111445/`.
+
+Image: `out/BOOT-dream2lte-0152-wifi8-c8-1792m.img`, 16 836 624 B,
+SHA-256 `49B73070...FDA15C`; payload `6D8D80E2...9EEFAA`.  The cmdline
+is 510 bytes at 63560, NUL at 64070, ends `wifi_pcie=8` (checked byte
+for byte); the boot-arg guard now lets level 8 through (`> 8` instead
+of `> 7`).
+
+0152 maps the whole reachable 3 MB of BAR2 instead of 4 KB, dumps 256
+EROM words (1 KB) instead of 128, and then:
+
+- reads the ARM CR4 at 0x18002000: CAP, then BANKIDX/BANKINFO for each
+  of its TCM banks, the way brcmf_chip_tcm_ramsize() does, and sums the
+  bank sizes (guarded: CAP must be plausible, at most 16 banks);
+- prints the firmware offset 0x180000 and reads TCM at 0x0, 0x100,
+  0x180000 and 0x180100, but only if the measured TCM size is between
+  4 KB and 4 MB (so an unreadable CR4 cannot make the host read past
+  the RAM and abort).
+
+If the CR4 is halted and its registers answer, the boot log will say how
+much TCM the 4361 really has, which is what the firmware download needs.
+
+Not flashed: phone was powered off at 32% after the 0151 test.  Flash
+after charging, boot with wifi_pcie=8.
