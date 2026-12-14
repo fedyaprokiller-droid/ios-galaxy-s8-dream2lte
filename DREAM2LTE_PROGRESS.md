@@ -2632,3 +2632,33 @@ the reset vector is in place, drop the reset and un-halt.  If no state
 exposes more than the first banks, the next suspects are the PCIe2
 core's backplane window (`0x18003000 + 0x120/0x124`) and the IDMA
 engine the firmware is supposed to bring up.
+
+### 2026-12-14 - 0158: level 12 downloads with the CR4 out of reset
+
+Upstream settles the question.  `brcmf_chip_set_passive()` ends with
+the CR4 at `IOCTL = CPUHALT | CLK` (0x21) and `RESET_CTL = 0` -
+exactly the state 0157 found before it touched anything - and that is
+the state during `brcmf_pcie_download_fw_nvram()`:
+`memcpy_toio(tcm + rambase, fw)`, marker at
+`read/write_ram32(ramsize - 4)` = `tcm + rambase + ramsize - 4`,
+NVRAM at `rambase + ramsize - nvram_len`.  Only afterwards does
+`brcmf_chip_set_active()` run `activate` (rstvec into TCM[0]) and
+`resetcore(CPUHALT, 0, 0)`: hold in reset with `FGC | CLK`, drop
+RESET_CTL, finish at `IOCTL = CLK`.
+
+`0158-dreamlte-pcie-cr4-active.patch` (44+/9-) does exactly that:
+
+1. if RESET_CTL is set, clear it; if CPUHALT is clear, set it - never
+   assert reset before the copy;
+2. the 24-spot map now runs in that state (0157's map ran in reset and
+   saw only 0xFFFFFFFF);
+3. after the copy, read BAR2+rambase back and log it, so a silent
+   write failure is visible;
+4. release through the real `set_active` sequence instead of the
+   ad-hoc "clear reset, write CLK";
+5. accept the shared-RAM marker only inside
+   `[rambase, rambase + ramsize)` and dump its first 8 words
+   (flags/version, then the ring offsets).
+
+Level 12 is therefore the same code path as 10/11, booted with
+`wifi_pcie=12`; the cmdline is `out/cmdline-0158-wifi12.txt`.

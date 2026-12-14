@@ -1,0 +1,96 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index 68902ee..6b1fef3 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * SweetPCIe, patches 0145 to 0156: Exynos 8895 PCIe channel 0, the one
++ * SweetPCIe, patches 0145 to 0158: Exynos 8895 PCIe channel 0, the one
+  * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+@@ -1358,16 +1358,26 @@ SweetPCIe::download(void)
+ 	IOLog("SWEET PCIE: 10: CR4 ioctl %08x reset %08x status %08x\n",
+ 	    bp_rd(ioctl), bp_rd(rctl), bp_rd(st));
+ 
+-	/* halt, then hold in reset: ai_coredisable(prereset=CPUHALT) */
+-	if ((bp_rd(rctl) & 1) == 0) {
++	/*
++	 * 0157 proved the order matters: with RESET_CTL = 1 the whole BAR2
++	 * window reads 0xFFFFFFFF, so the TCM is only reachable with the
++	 * CR4 clocked and out of reset.  That is what brcmfmac leaves
++	 * behind too - brcmf_chip_set_passive() ends at IOCTL = CPUHALT |
++	 * CLK with RESET_CTL = 0, and only brcmf_chip_set_active() (below)
++	 * touches the reset line, after the firmware is in place.
++	 */
++	if (bp_rd(rctl) & 1) {
+ 		bp_wr(ioctl, BRCM_CR4_CPUHALT | BRCM_CR4_FGC | BRCM_CR4_CLK);
+ 		IODelay(10);
+-		bp_wr(rctl, 1);
+-		for (i = 0; i < 50 && !(bp_rd(rctl) & 1); i++)
++		bp_wr(rctl, 0);
++		for (i = 0; i < 50 && (bp_rd(rctl) & 1); i++)
+ 			IODelay(1000);
+ 	}
+-	bp_wr(ioctl, BRCM_CR4_FGC | BRCM_CR4_CLK);
+-	IOLog("SWEET PCIE: 10: CR4 held in reset, ioctl %08x reset %08x status %08x\n",
++	if ((bp_rd(ioctl) & BRCM_CR4_CPUHALT) == 0) {
++		bp_wr(ioctl, BRCM_CR4_CPUHALT | BRCM_CR4_CLK);
++		IODelay(10);
++	}
++	IOLog("SWEET PCIE: 10: CR4 halted and clocked, out of reset: ioctl %08x reset %08x status %08x\n",
+ 	    bp_rd(ioctl), bp_rd(rctl), bp_rd(st));
+ 
+ 	/*
+@@ -1440,6 +1450,8 @@ SweetPCIe::download(void)
+ 	REG_WR(fTcm, rambase + ramsize - 4, 0);
+ 	IOLog("SWEET PCIE: 10: %u bytes of firmware at %08x, %08x cleared\n",
+ 	    (unsigned)sweet_fw_blob_len, rambase, rambase + ramsize - 4);
++	IOLog("SWEET PCIE: 10: BAR2+%08x reads %08x after the copy\n",
++	    rambase, REG_RD(fTcm, rambase));
+ 
+ 	/* the NVRAM at the end of RAM; 6423 bytes, not a multiple of four */
+ 	if (sweet_nvram_blob_len >= ramsize) {
+@@ -1459,7 +1471,19 @@ SweetPCIe::download(void)
+ 	IOLog("SWEET PCIE: 10: reset vector %08x at BAR2+0, read back %08x\n",
+ 	    BRCM_FW_RSTVEC, REG_RD(fTcm, 0));
+ 
+-	/* release: drop the reset, then un-halt (postreset = 0) */
++	/*
++	 * brcmf_chip_set_active() for the CR4: activate writes the vector
++	 * to TCM[0] (done above), then resetcore(CPUHALT, 0, 0) holds the
++	 * core in reset with FGC | CLK, drops the reset line and leaves
++	 * IOCTL at CLK only, so the ARM starts from that vector.
++	 */
++	bp_wr(ioctl, BRCM_CR4_CPUHALT | BRCM_CR4_FGC | BRCM_CR4_CLK);
++	IODelay(10);
++	bp_wr(rctl, 1);
++	for (i = 0; i < 50 && !(bp_rd(rctl) & 1); i++)
++		IODelay(1000);
++	bp_wr(ioctl, BRCM_CR4_FGC | BRCM_CR4_CLK);
++	IODelay(10);
+ 	for (i = 0; i < 50 && (bp_rd(rctl) & 1); i++) {
+ 		bp_wr(rctl, 0);
+ 		IODelay(1000);
+@@ -1472,9 +1496,20 @@ SweetPCIe::download(void)
+ 	for (i = 0; i < 40; i++) {
+ 		uint32_t shared = REG_RD(fTcm, rambase + ramsize - 4);
+ 
+-		if (shared != 0 && shared != 0xffffffffu) {
++		if (shared != 0 && shared != 0xffffffffu &&
++		    shared >= rambase && shared < rambase + ramsize) {
++			uint32_t j;
++
+ 			IOLog("SWEET PCIE: 10: firmware is up, shared RAM %08x after %u ms\n",
+ 			    shared, i * 50);
++			/*
++			 * brcmf_pcie_init_share_ram_info(): flags/version
++			 * first, then the offsets the rings will be read
++			 * from.  A version in 5..7 means the block is real.
++			 */
++			for (j = 0; j < 8 && shared + j * 4 < PCIE_MEM_SIZE; j++)
++				IOLog("SWEET PCIE: 10: shared %08x: %08x\n",
++				    shared + j * 4, REG_RD(fTcm, shared + j * 4));
+ 			return;
+ 		}
+ 		IODelay(50000);
