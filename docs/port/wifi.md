@@ -290,3 +290,14 @@ the BAR sizes before and after.
   bounds-checked against `rambase + ramsize`; booted with
   `wifi_pcie=13`.  Staged on top of 0158 and not built yet (no macOS
   runner).  The running log stays in `DREAM2LTE_PROGRESS.md`.
+
+- **2026-12-15** - patch
+  `xnu/patches/0160-dreamlte-pcie-dma-mask.patch`: level 14 allocates
+  the host side of the rings with
+  `IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, ...,
+  0xFFFFFFFFULL)` - the mask is what keeps the pages under 4 GiB with
+  the SMMU off (`IOKernelAllocateWithPhysicalRestrict()`), a 4 KB probe
+  page always, and the DMA index buffer when the firmware's shared
+  flags offer one.  One segment, the whole size, pattern checked before
+  use; nothing is sent to the device yet.  `wifi_pcie=14`.  Not built
+  (no runner).

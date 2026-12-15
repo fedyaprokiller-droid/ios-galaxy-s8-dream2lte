@@ -1,0 +1,269 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index 164ba55..dd0ca58 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * SweetPCIe, patches 0145 to 0159: Exynos 8895 PCIe channel 0, the one
++ * SweetPCIe, patches 0145 to 0160: Exynos 8895 PCIe channel 0, the one
+  * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+@@ -74,6 +74,10 @@
+  *      offset.
+  *  13  what the firmware published: the shared block, its own console
+  *      log, the ring info and the PCIe2 mailbox registers.
++ *  14  the host side of the rings: a probe page and, when the firmware
++ *      offers DMA indexes, the index buffer, all allocated through
++ *      IOBufferMemoryDescriptor::inTaskWithPhysicalMask() with
++ *      0xFFFFFFFF, because there is no SMMU on this port.
+  */
+ #include <pexpert/arm64/board_config.h>
+ 
+@@ -81,6 +85,7 @@
+ 
+ #include <IOKit/IOService.h>
+ #include <IOKit/IOLib.h>
++#include <IOKit/IOBufferMemoryDescriptor.h>
+ #include <pexpert/pexpert.h>
+ 
+ /*
+@@ -207,6 +212,14 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define BRCM_SHARED_HTOD_MB     40
+ #define BRCM_SHARED_DTOH_MB     44
+ #define BRCM_SHARED_RING_INFO   48
++#define BRCM_SHARED_DMA_SCRATCH_LEN 52
++#define BRCM_SHARED_DMA_SCRATCH 56
++#define BRCM_SHARED_DMA_RINGUPD_LEN 64
++#define BRCM_SHARED_DMA_RINGUPD 68
++#define BRCM_SHARED_DMA_INDEX   0x10000         /* flags: the firmware takes DMA indexes */
++#define BRCM_SHARED_DMA_2B_IDX  0x100000
++#define BRCM_DMA_MASK           0xFFFFFFFFULL   /* 32 address bits on the chip, no SMMU in this port */
++#define BRCM_DMA_MAX_INDEXES    2048
+ #define BRCM_SHARED_DUMP_WORDS  24
+ #define BRCM_SHARED_VERSION_MIN 5
+ #define BRCM_SHARED_VERSION_MAX 7
+@@ -297,6 +310,10 @@ private:
+ 	void chip(void);
+ 	uint32_t download(void);
+ 	void sharedinfo(uint32_t shared);
++	void dma(uint32_t shared);
++	bool dma_alloc(size_t size, const char *what,
++	    IOBufferMemoryDescriptor **buf, uint32_t *low, uint32_t *high,
++	    uint32_t *seglen);
+ 
+ 	bool dbi_set(uint32_t off, uint32_t mask, uint32_t value);
+ 	void dbi_wr(uint32_t off, uint32_t value);
+@@ -321,6 +338,10 @@ private:
+ 	vm_offset_t fCfg;
+ 	vm_offset_t fBar0;
+ 	vm_offset_t fTcm;
++	IOBufferMemoryDescriptor *fProbe;
++	IOBufferMemoryDescriptor *fIdxBuf;
++	IOBufferMemoryDescriptor *fScratch;
++	IOBufferMemoryDescriptor *fRingUpd;
+ 	bool fLinked;
+ 	bool fBar0Placed;
+ 	bool fBar2Placed;
+@@ -490,6 +511,10 @@ SweetPCIe::start(IOService *provider)
+ 	fCfg = 0;
+ 	fBar0 = 0;
+ 	fTcm = 0;
++	fProbe = 0;
++	fIdxBuf = 0;
++	fScratch = 0;
++	fRingUpd = 0;
+ 	if (fPmu == 0 || fSysreg == 0 || fPj1 == 0 || fPa0 == 0) {
+ 		IOLog("SWEET PCIE: mmio map failed (pmu 0x%llx sysreg 0x%llx gpj1 0x%llx gpa0 0x%llx)\n",
+ 		    (unsigned long long)fPmu, (unsigned long long)fSysreg,
+@@ -549,6 +574,22 @@ void
+ SweetPCIe::stop(__unused IOService *provider)
+ {
+ 	/* Nothing was written when idle, so there is nothing to put back. */
++	if (fProbe != 0) {
++		fProbe->release();
++		fProbe = 0;
++	}
++	if (fIdxBuf != 0) {
++		fIdxBuf->release();
++		fIdxBuf = 0;
++	}
++	if (fScratch != 0) {
++		fScratch->release();
++		fScratch = 0;
++	}
++	if (fRingUpd != 0) {
++		fRingUpd->release();
++		fRingUpd = 0;
++	}
+ 	IOService::stop(provider);
+ }
+ 
+@@ -663,6 +704,14 @@ SweetPCIe::look(int level)
+ 			IOLog("SWEET PCIE: 13: no shared RAM address, nothing to read\n");
+ 		}
+ 	}
++
++	if (level >= 14) {
++		if (shared != 0) {
++			dma(shared);
++		} else {
++			IOLog("SWEET PCIE: 14: no shared RAM address, nothing to size buffers for\n");
++		}
++	}
+ }
+ 
+ /* ---- level 3: the vendor's power-on sequence ---------------------------------- */
+@@ -1699,6 +1748,152 @@ SweetPCIe::sharedinfo(uint32_t shared)
+ 	    bp_rd(BRCM_PCIE2_BASE + BRCM_PCIE2_H2D_MB1));
+ }
+ 
++/*
++ * Level 14: the host side of the interface, allocated with the only API
++ * that can promise an address the chip is able to use.  The BCM4361 has
++ * 32 address bits and this port runs without an SMMU: IODMACommand has
++ * no mapper to translate through, and an allocation from the
++ * 0x880000000 kernel bank (where the framebuffer descriptors land) is
++ * simply unreachable.  kIOMemoryPhysicallyContiguous alone does not
++ * bound the address either, so the request is
++ * IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, ...,
++ * 0xFFFFFFFFULL).  With no system IOMapper the mask cannot be put into
++ * an IODMAMapSpecification and instead reaches
++ * IOKernelAllocateWithPhysicalRestrict() as highestMask, which is what
++ * really keeps the pages under 4 GiB.
++ *
++ * Nothing is written to the device here.  The buffers are allocated,
++ * filled with a pattern and reported; the next level is the one that
++ * hands their addresses to the firmware.
++ */
++bool
++SweetPCIe::dma_alloc(size_t size, const char *what,
++    IOBufferMemoryDescriptor **buf, uint32_t *low, uint32_t *high,
++    uint32_t *seglen)
++{
++	IOBufferMemoryDescriptor *b;
++	IOByteCount seg = 0;
++	addr64_t pa;
++	void *va;
++
++	b = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
++	    kIODirectionInOut | kIOMemoryPhysicallyContiguous,
++	    (vm_size_t)size, BRCM_DMA_MASK);
++	if (b == 0) {
++		IOLog("SWEET PCIE: 14: %s: no %u-byte buffer under 4 GiB\n",
++		    what, (unsigned)size);
++		return false;
++	}
++	va = b->getBytesNoCopy();
++	pa = b->getPhysicalSegment(0, &seg, 0);
++	if (va == 0 || pa == 0 || seg < size) {
++		IOLog("SWEET PCIE: 14: %s: buffer at %p phys %llx segment %llu, not usable\n",
++		    what, va, (unsigned long long)pa,
++		    (unsigned long long)seg);
++		b->release();
++		return false;
++	}
++	if ((pa + size) > BRCM_DMA_MASK + 1) {
++		IOLog("SWEET PCIE: 14: %s: %llx+%u crosses 4 GiB, rejected\n",
++		    what, (unsigned long long)pa, (unsigned)size);
++		b->release();
++		return false;
++	}
++
++	/* a write and a read back, so a mapped-but-broken buffer shows up */
++	if (size >= sizeof(uint32_t)) {
++		volatile uint32_t *w = (volatile uint32_t *)va;
++		uint32_t words = (uint32_t)(size / sizeof(uint32_t));
++
++		for (uint32_t i = 0; i < words; i++)
++			w[i] = 0x5a5a0000u | (i & 0xffff);
++		if (w[0] != 0x5a5a0000u ||
++		    w[words - 1] != (0x5a5a0000u | ((words - 1) & 0xffff))) {
++			IOLog("SWEET PCIE: 14: %s: the buffer does not read back\n",
++			    what);
++			b->release();
++			return false;
++		}
++	}
++
++	*buf = b;
++	*low = (uint32_t)pa;
++	*high = (uint32_t)(pa >> 32);
++	*seglen = (uint32_t)seg;
++	return true;
++}
++
++void
++SweetPCIe::dma(uint32_t shared)
++{
++	uint32_t flags, version, ri, idx_sz = 0;
++	uint32_t sub = 0, comp = 0, flow = 0;
++	uint32_t low = 0, high = 0, seg = 0;
++	size_t idx_bytes;
++
++	if (shared + BRCM_SHARED_DUMP_WORDS * 4 >
++	    BRCM_TCM_RAMBASE + BRCM_TCM_RAMSIZE) {
++		IOLog("SWEET PCIE: 14: shared %08x is outside the TCM, nothing to size\n",
++		    shared);
++		return;
++	}
++
++	flags = REG_RD(fTcm, shared + BRCM_SHARED_FLAGS);
++	version = flags & BRCM_SHARED_VERSION_MASK;
++	ri = REG_RD(fTcm, shared + BRCM_SHARED_RING_INFO);
++
++	IOLog("SWEET PCIE: 14: shared +52 +56 +64 +68: %08x %08x %08x %08x%s\n",
++	    REG_RD(fTcm, shared + BRCM_SHARED_DMA_SCRATCH_LEN),
++	    REG_RD(fTcm, shared + BRCM_SHARED_DMA_SCRATCH),
++	    REG_RD(fTcm, shared + BRCM_SHARED_DMA_RINGUPD_LEN),
++	    REG_RD(fTcm, shared + BRCM_SHARED_DMA_RINGUPD),
++	    version >= 7 ? "" : " (+52 is the ring base before version 7)");
++
++	if (ri != 0 && ri + BRCM_RINGINFO_WORDS * 4 <=
++	    BRCM_TCM_RAMBASE + BRCM_TCM_RAMSIZE) {
++		uint32_t w13 = REG_RD(fTcm, ri + 13 * 4);
++		uint32_t w14 = REG_RD(fTcm, ri + 14 * 4);
++
++		flow = w13 & 0xffff;
++		sub = (w13 >> 16) & 0xffff;
++		comp = w14 & 0xffff;
++	}
++	IOLog("SWEET PCIE: 14: maxima: flowrings %u, submission %u, completion %u\n",
++	    flow, sub, comp);
++
++	if (flags & BRCM_SHARED_DMA_INDEX) {
++		idx_sz = (flags & BRCM_SHARED_DMA_2B_IDX) ?
++		    sizeof(uint16_t) : sizeof(uint32_t);
++	}
++
++	/*
++	 * One page first: whether this kernel hands out memory the chip can
++	 * address does not depend on anything the firmware says, and the
++	 * answer is useful even when the block above is garbage.
++	 */
++	if (dma_alloc(4096, "probe page", &fProbe, &low, &high, &seg)) {
++		IOLog("SWEET PCIE: 14: probe page at %08x (high %08x), %u bytes\n",
++		    low, high, seg);
++	}
++
++	if (idx_sz == 0) {
++		IOLog("SWEET PCIE: 14: the firmware keeps the indexes in the TCM, no host index buffer\n");
++	} else if (sub == 0 || comp == 0 ||
++	    (uint32_t)sub + comp > BRCM_DMA_MAX_INDEXES) {
++		IOLog("SWEET PCIE: 14: %u-bit indexes but %u+%u rings, not allocated\n",
++		    idx_sz * 8, sub, comp);
++	} else {
++		idx_bytes = (size_t)(sub + comp) * idx_sz * 2;
++		IOLog("SWEET PCIE: 14: %u-bit indexes for %u rings: %u bytes\n",
++		    idx_sz * 8, sub + comp, (unsigned)idx_bytes);
++		if (dma_alloc(idx_bytes, "index buffer", &fIdxBuf, &low,
++		    &high, &seg)) {
++			IOLog("SWEET PCIE: 14: index buffer at %08x (high %08x), %u bytes\n",
++			    low, high, seg);
++		}
++	}
++}
++
+ void
+ SweetPCIe::bringup(void)
+ {

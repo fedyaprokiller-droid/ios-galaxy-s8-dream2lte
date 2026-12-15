@@ -2708,3 +2708,47 @@ The patch passes `git apply --check` on a staged 0145..0158 tree, but is
 **not built**: there is no runner.  The next successful build carries
 both 0158 and 0159 in one kernel, and the two levels stay separable in
 the log.
+
+### 2026-12-15 - 0160: host memory under 4 GiB, with a physical mask
+
+The rings need host memory the chip can address.  The BCM4361 has 32
+address bits and this port runs with the SMMU off, so there is no
+`IODMACommand` mapper to translate through, and the descriptors the
+framebuffer work allocates (the `0x880000000` kernel bank) are out of
+reach for it.  `kIOMemoryPhysicallyContiguous` bounds nothing either; it
+only promises one segment.
+
+`0160-dreamlte-pcie-dma-mask.patch` (196+/1-) adds level 14 and one
+helper, `dma_alloc()`, which asks for exactly that:
+`IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+kIODirectionInOut | kIOMemoryPhysicallyContiguous, size, 0xFFFFFFFFULL)`.
+In xnu-8796, with no system `IOMapper`, the mask cannot go into an
+`IODMAMapSpecification`; `initWithPhysicalMask()` keeps it as
+`highestMask` and passes it to
+`IOKernelAllocateWithPhysicalRestrict()`, which is the allocator that
+actually refuses pages above the mask.  The helper then checks that
+`getPhysicalSegment(0)` produced one segment of the full size, that
+`physical + size` does not cross 4 GiB, and writes and reads back a
+pattern; anything else is released and logged instead of handed on.
+
+Level 14 itself allocates:
+
+- a 4 KB probe page always - "does this kernel give us low memory at
+  all" does not depend on the firmware;
+- the index buffer, when the shared `flags` advertise DMA indexes
+  (`0x10000`, `0x100000` for 16-bit): `(submission + completion) * idx *
+  2` bytes, the same layout `brcmf_pcie_init_ringbuffers()` uses, with
+  the three maxima read from the ring info and a sanity bound of 2048
+  rings;
+- and logs the scratch and ring-update words at shared `+52/+56/+64/+68`
+  (with the note that `+52` is the ring base before protocol version 7).
+
+Nothing is written to the device: the buffers are kept (released in
+`stop()`) for the level that will fill the ring info with their
+addresses.  Booted with `wifi_pcie=14`
+(`out/cmdline-0160-wifi14.txt`), which also runs 10, 12 and 13.
+
+Also not built, same reason.  What the log will answer on the first boot
+that gets a runner: whether the mask is honoured on this port (a probe
+page address below `0xFFFFFFFF`), and whether the firmware asks for DMA
+indexes at all or keeps them in the TCM.
