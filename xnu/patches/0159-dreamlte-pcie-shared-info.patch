@@ -1,0 +1,324 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index 6b1fef3..164ba55 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * SweetPCIe, patches 0145 to 0158: Exynos 8895 PCIe channel 0, the one
++ * SweetPCIe, patches 0145 to 0159: Exynos 8895 PCIe channel 0, the one
+  * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+@@ -65,6 +65,15 @@
+  *      EROM pointer with the words of the core list.  The first
+  *      word of BAR2 (the TCM) is read too, read-only, to show that the
+  *      window reaches the chip's RAM.
++ *   8  the CR4's banks, summed: the firmware offset is 0x180000 and the
++ *      TCM is 1344 KB.
++ *   9  the TCM window, searched for the firmware's first word.
++ *  10  the download: the CR4 halted and out of reset, a writability map
++ *      of the TCM, the 850 KB image, the NVRAM, the reset vector and the
++ *      release, then the last word of the TCM polled for the shared RAM
++ *      offset.
++ *  13  what the firmware published: the shared block, its own console
++ *      log, the ring info and the PCIe2 mailbox registers.
+  */
+ #include <pexpert/arm64/board_config.h>
+ 
+@@ -86,6 +95,8 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ 
+ #define REG_RD(base, off)       (*(volatile uint32_t *)((base) + (off)))
+ #define REG_WR(base, off, v)    (*(volatile uint32_t *)((base) + (off)) = (v))
++#define REG_RD8(base, off)      (*(volatile uint8_t *)((base) + (off)))
++#define REG_RD16(base, off)     (*(volatile uint16_t *)((base) + (off)))
+ 
+ #define PMU_PHYS                0x16480000
+ #define PMU_SIZE                0x1000
+@@ -175,6 +186,43 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define BRCM_TCM_RAMSIZE        1376256         /* the 4361's TCM, measured at level 8 */
+ #define BRCM_FW_RSTVEC          BRCM_FW_SIG     /* the image's first word is the reset vector */
+ 
++/*
++ * The shared block, as brcmfmac's pcie.c describes it
++ * (BRCMF_SHARED_*_OFFSET and BRCMF_CONSOLE_*_OFFSET).  The offsets are
++ * from the shared RAM address the firmware leaves in the last word of
++ * its TCM, which is itself an offset into BAR2.
++ *
++ *   +0   flags, protocol version in the low byte (5 to 7)
++ *   +20  console: offset of { ..., buf, size, write index }
++ *   +34  max_rxbufpost (16 bits)  +36  rx_dataoffset
++ *   +40  host-to-device mailbox data   +44  device-to-host mailbox data
++ *   +48  ring info
++ *   +52  DMA scratch length (version 7) or ring base (before 7)
++ *   +56  DMA scratch address   +64/+68  ring update length and address
++ */
++#define BRCM_SHARED_FLAGS       0x00
++#define BRCM_SHARED_CONSOLE     20
++#define BRCM_SHARED_MAX_RXBUFPOST 34
++#define BRCM_SHARED_RX_DATAOFFSET 36
++#define BRCM_SHARED_HTOD_MB     40
++#define BRCM_SHARED_DTOH_MB     44
++#define BRCM_SHARED_RING_INFO   48
++#define BRCM_SHARED_DUMP_WORDS  24
++#define BRCM_SHARED_VERSION_MIN 5
++#define BRCM_SHARED_VERSION_MAX 7
++#define BRCM_SHARED_VERSION_MASK 0xFF
++#define BRCM_CONSOLE_BUFADDR    8
++#define BRCM_CONSOLE_BUFSIZE    12
++#define BRCM_CONSOLE_WRITEIDX   16
++#define BRCM_CONSOLE_MAX        0x10000
++#define BRCM_RINGINFO_WORDS     15      /* five words of pointers, four 64-bit host ones, three 16-bit maxima */
++#define BRCM_PCIE2_BASE         0x18003000u     /* the PCIe2 core, from the EROM */
++#define BRCM_PCIE2_MAILBOXINT   0x48
++#define BRCM_PCIE2_MAILBOXMASK  0x4C
++#define BRCM_PCIE2_H2D_MB0      0x140
++#define BRCM_PCIE2_H2D_MB1      0x144
++#define BRCM_FW_UP_POLLS        100     /* of 50 ms: brcmfmac's 5 s timeout */
++
+ #define ELBI_SW_WAKE            0x018
+ #define ELBI_APP_LTSSM_ENABLE   0x02C
+ #define ELBI_L1_BUG_FIX         0x038
+@@ -247,7 +295,8 @@ private:
+ 	void endpoint(void);
+ 	void bars(void);
+ 	void chip(void);
+-	void download(void);
++	uint32_t download(void);
++	void sharedinfo(uint32_t shared);
+ 
+ 	bool dbi_set(uint32_t off, uint32_t mask, uint32_t value);
+ 	void dbi_wr(uint32_t off, uint32_t value);
+@@ -550,6 +599,7 @@ SweetPCIe::look(int level)
+ 	uint32_t wakeup = REG_RD(fPmu, PMU_WAKEUP_MASK);
+ 	uint32_t sysreg = REG_RD(fSysreg, SYSREG_PCIE);
+ 	uint32_t lanes = REG_RD(fSysreg, SYSREG_PCIE_LANES);
++	uint32_t shared = 0;
+ 
+ 	IOLog("SWEET PCIE: pmu phy_control 0x%08x (bit 0 %s), wakeup_mask 0x%08x\n",
+ 	    control, (control & PMU_PHY_CONTROL_BIT) ? "set: PHY is out of isolation" :
+@@ -600,11 +650,19 @@ SweetPCIe::look(int level)
+ 
+ 	if (level >= 10) {
+ 		if (fLinked) {
+-			download();
++			shared = download();
+ 		} else {
+ 			IOLog("SWEET PCIE: 10: no link, nothing is downloaded\n");
+ 		}
+ 	}
++
++	if (level >= 13) {
++		if (shared != 0) {
++			sharedinfo(shared);
++		} else {
++			IOLog("SWEET PCIE: 13: no shared RAM address, nothing to read\n");
++		}
++	}
+ }
+ 
+ /* ---- level 3: the vendor's power-on sequence ---------------------------------- */
+@@ -1343,9 +1401,9 @@ SweetPCIe::chip(void)
+  *    put the NVRAM at the end of RAM;
+  *  - write the image's first word to TCM[0], the reset vector that
+  *    brcmf_pcie_buscore_activate() uses;
+- *  - release the CR4 and poll the last word for up to 2 seconds.
++ *  - release the CR4 and poll the last word for up to 5 seconds, then hand the shared RAM offset to level 13.
+  */
+-void
++uint32_t
+ SweetPCIe::download(void)
+ {
+ 	uint32_t rambase = BRCM_TCM_RAMBASE;
+@@ -1420,7 +1478,7 @@ SweetPCIe::download(void)
+ 	if (REG_RD(fTcm, rambase) != 0x5a5aa5a5u) {
+ 		IOLog("SWEET PCIE: 10: BAR2+%08x is not writable (%08x), nothing is downloaded\n",
+ 		    rambase, REG_RD(fTcm, rambase));
+-		return;
++		return 0;
+ 	}
+ 
+ 	/*
+@@ -1433,7 +1491,7 @@ SweetPCIe::download(void)
+ 	if (REG_RD(fTcm, rambase + ramsize - 4) != 0) {
+ 		IOLog("SWEET PCIE: 10: the last word %08x is not RAM (%08x), the firmware is not downloaded\n",
+ 		    rambase + ramsize - 4, REG_RD(fTcm, rambase + ramsize - 4));
+-		return;
++		return 0;
+ 	}
+ 	IOLog("SWEET PCIE: 10: BAR2+%08x is writable, the last word is %08x\n",
+ 	    rambase, rambase + ramsize - 4);
+@@ -1457,7 +1515,7 @@ SweetPCIe::download(void)
+ 	if (sweet_nvram_blob_len >= ramsize) {
+ 		IOLog("SWEET PCIE: 10: NVRAM %u bytes does not fit, not written\n",
+ 		    (unsigned)sweet_nvram_blob_len);
+-		return;
++		return 0;
+ 	}
+ 	nvram_at = rambase + ramsize - sweet_nvram_blob_len;
+ 	for (i = 0; i < sweet_nvram_blob_len; i++)
+@@ -1493,28 +1551,152 @@ SweetPCIe::download(void)
+ 	    bp_rd(ioctl), bp_rd(rctl), bp_rd(st));
+ 
+ 	/* the firmware overwrites the last word with its shared-RAM address */
+-	for (i = 0; i < 40; i++) {
++	for (i = 0; i < BRCM_FW_UP_POLLS; i++) {
+ 		uint32_t shared = REG_RD(fTcm, rambase + ramsize - 4);
+ 
+ 		if (shared != 0 && shared != 0xffffffffu &&
+ 		    shared >= rambase && shared < rambase + ramsize) {
+-			uint32_t j;
+-
+ 			IOLog("SWEET PCIE: 10: firmware is up, shared RAM %08x after %u ms\n",
+ 			    shared, i * 50);
+-			/*
+-			 * brcmf_pcie_init_share_ram_info(): flags/version
+-			 * first, then the offsets the rings will be read
+-			 * from.  A version in 5..7 means the block is real.
+-			 */
+-			for (j = 0; j < 8 && shared + j * 4 < PCIE_MEM_SIZE; j++)
+-				IOLog("SWEET PCIE: 10: shared %08x: %08x\n",
+-				    shared + j * 4, REG_RD(fTcm, shared + j * 4));
+-			return;
++			return shared;
+ 		}
+ 		IODelay(50000);
+ 	}
+-	IOLog("SWEET PCIE: 10: no shared RAM after 2 s, the firmware did not start\n");
++	IOLog("SWEET PCIE: 10: no shared RAM after %u ms, the firmware did not start\n",
++	    (unsigned)(BRCM_FW_UP_POLLS * 50));
++	return 0;
++}
++
++/*
++ * Level 13: what the firmware published.  The last word of the TCM held
++ * the shared RAM offset, and the block at that offset is brcmfmac's
++ * shared info as it lives in the device's own RAM (see the offsets
++ * above): the protocol version, the console, the mailbox data addresses
++ * and the ring info.
++ *
++ * The console is the only thing the firmware itself can tell us: if the
++ * image dies before it writes a shared block, or right after, its own
++ * log strings are still in the TCM, where brcmf_pcie_bus_console_read()
++ * would look for them.  The ring info then shows which pointers the
++ * firmware chose for the message rings, which is the side of the
++ * interface the driver has to build next.
++ */
++void
++SweetPCIe::sharedinfo(uint32_t shared)
++{
++	uint32_t flags, version, console, ri, i;
++
++	if (shared + BRCM_SHARED_DUMP_WORDS * 4 >
++	    BRCM_TCM_RAMBASE + BRCM_TCM_RAMSIZE) {
++		IOLog("SWEET PCIE: 13: shared %08x is outside the TCM, not read\n",
++		    shared);
++		return;
++	}
++
++	IOLog("SWEET PCIE: 13: shared RAM at %08x, CR4 ioctl %08x reset %08x status %08x\n",
++	    shared, bp_rd(BRCM_CR4_WRAP + BRCM_CR4_IOCTL),
++	    bp_rd(BRCM_CR4_WRAP + BRCM_CR4_RESET_CTL),
++	    bp_rd(BRCM_CR4_WRAP + BRCM_CR4_ST));
++
++	for (i = 0; i < BRCM_SHARED_DUMP_WORDS; i++) {
++		IOLog("SWEET PCIE: 13: shared %08x: %08x\n",
++		    shared + i * 4, REG_RD(fTcm, shared + i * 4));
++	}
++
++	flags = REG_RD(fTcm, shared + BRCM_SHARED_FLAGS);
++	version = flags & BRCM_SHARED_VERSION_MASK;
++	IOLog("SWEET PCIE: 13: flags %08x, protocol version %u %s\n",
++	    flags, version,
++	    (version >= BRCM_SHARED_VERSION_MIN &&
++	    version <= BRCM_SHARED_VERSION_MAX) ?
++	    "as expected" : "outside 5..7, the block may not be real");
++
++	IOLog("SWEET PCIE: 13: max_rxbufpost %u rx_dataoffset %08x htod mb %08x dtoh mb %08x\n",
++	    REG_RD16(fTcm, shared + BRCM_SHARED_MAX_RXBUFPOST),
++	    REG_RD(fTcm, shared + BRCM_SHARED_RX_DATAOFFSET),
++	    REG_RD(fTcm, shared + BRCM_SHARED_HTOD_MB),
++	    REG_RD(fTcm, shared + BRCM_SHARED_DTOH_MB));
++
++	/*
++	 * The console.  brcmf_pcie_bus_console_init() reads the console
++	 * block's address out of the shared info, then from that block the
++	 * buffer and its size; brcmf_pcie_bus_console_read() walks the
++	 * buffer from index 0 up to the write index.  Early in the boot the
++	 * firmware has not wrapped the ring yet, so 0 is the right start.
++	 */
++	console = REG_RD(fTcm, shared + BRCM_SHARED_CONSOLE);
++	if (console == 0) {
++		IOLog("SWEET PCIE: 13: no console, the firmware printed nothing\n");
++	} else {
++		uint32_t buf = REG_RD(fTcm, console + BRCM_CONSOLE_BUFADDR);
++		uint32_t size = REG_RD(fTcm, console + BRCM_CONSOLE_BUFSIZE);
++		uint32_t wr = REG_RD(fTcm, console + BRCM_CONSOLE_WRITEIDX);
++
++		IOLog("SWEET PCIE: 13: console %08x buf %08x size %u write %u\n",
++		    console, buf, size, wr);
++		if (buf != 0 && size > 1 && size <= BRCM_CONSOLE_MAX &&
++		    wr < size &&
++		    buf + size <= BRCM_TCM_RAMBASE + BRCM_TCM_RAMSIZE) {
++			char line[128];
++			uint32_t n = 0;
++
++			for (i = 0; i < wr; i++) {
++				uint8_t ch = REG_RD8(fTcm, buf + i);
++
++				if (ch == '\r')
++					continue;
++				if (ch == '\n') {
++					line[n] = 0;
++					IOLog("SWEET PCIE: 13: fw: %s\n", line);
++					n = 0;
++					continue;
++				}
++				if (n >= sizeof(line) - 2) {
++					line[n] = 0;
++					IOLog("SWEET PCIE: 13: fw: %s\n", line);
++					n = 0;
++				}
++				line[n++] = (ch >= 0x20 && ch < 0x7f) ?
++				    (char)ch : '.';
++			}
++			if (n != 0) {
++				line[n] = 0;
++				IOLog("SWEET PCIE: 13: fw: %s\n", line);
++			}
++		} else {
++			IOLog("SWEET PCIE: 13: the console ring is not usable, not read\n");
++		}
++	}
++
++	/*
++	 * The ring info: five 32-bit pointers into the TCM, four 64-bit
++	 * host addresses (the DMA indexes, when the firmware offers them)
++	 * and, from version 6, the three maxima.  Read-only: the driver
++	 * writes none of it until it has memory to put there.
++	 */
++	ri = REG_RD(fTcm, shared + BRCM_SHARED_RING_INFO);
++	if (ri == 0 || ri + BRCM_RINGINFO_WORDS * 4 >
++	    BRCM_TCM_RAMBASE + BRCM_TCM_RAMSIZE) {
++		IOLog("SWEET PCIE: 13: ring info %08x is not in the TCM, not read\n",
++		    ri);
++	} else {
++		uint32_t w[BRCM_RINGINFO_WORDS];
++
++		for (i = 0; i < BRCM_RINGINFO_WORDS; i++)
++			w[i] = REG_RD(fTcm, ri + i * 4);
++		IOLog("SWEET PCIE: 13: ring info %08x: ringmem %08x, TCM indexes h2d w %08x r %08x, d2h w %08x r %08x\n",
++		    ri, w[0], w[1], w[2], w[3], w[4]);
++		IOLog("SWEET PCIE: 13: host indexes h2d w %08x%08x r %08x%08x, d2h w %08x%08x r %08x%08x\n",
++		    w[6], w[5], w[8], w[7], w[10], w[9], w[12], w[11]);
++		IOLog("SWEET PCIE: 13: max flowrings %u submission %u completion %u\n",
++		    w[13] & 0xffff, (w[13] >> 16) & 0xffff, w[14] & 0xffff);
++	}
++
++	IOLog("SWEET PCIE: 13: PCIe2 mailbox int %08x mask %08x, h2d mb0 %08x mb1 %08x\n",
++	    bp_rd(BRCM_PCIE2_BASE + BRCM_PCIE2_MAILBOXINT),
++	    bp_rd(BRCM_PCIE2_BASE + BRCM_PCIE2_MAILBOXMASK),
++	    bp_rd(BRCM_PCIE2_BASE + BRCM_PCIE2_H2D_MB0),
++	    bp_rd(BRCM_PCIE2_BASE + BRCM_PCIE2_H2D_MB1));
+ }
+ 
+ void

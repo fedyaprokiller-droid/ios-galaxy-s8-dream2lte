@@ -280,3 +280,13 @@ the BAR sizes before and after.
   `exynos_phy_check_rx_elecidle()` does.  No link: PERST# low, LTSSM
   off, WLAN_EN low, and the 32 LTSSM history states are printed.
   Nothing runs unless the boot arg is 3.
+
+- **2026-12-15** - patch
+  `xnu/patches/0159-dreamlte-pcie-shared-info.patch`: level 13 reads
+  the block the BCM4361 firmware publishes once it runs - protocol
+  version 5..7, the firmware's own console ring (replayed the way
+  `brcmf_pcie_bus_console_read()` does), the message-ring pointers
+  and maxima, the PCIe2 mailbox registers and the CR4 state.  Read-only,
+  bounds-checked against `rambase + ramsize`; booted with
+  `wifi_pcie=13`.  Staged on top of 0158 and not built yet (no macOS
+  runner).  The running log stays in `DREAM2LTE_PROGRESS.md`.

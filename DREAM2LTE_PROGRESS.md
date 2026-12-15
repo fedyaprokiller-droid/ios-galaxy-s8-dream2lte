@@ -2662,3 +2662,49 @@ RESET_CTL, finish at `IOCTL = CLK`.
 
 Level 12 is therefore the same code path as 10/11, booted with
 `wifi_pcie=12`; the cmdline is `out/cmdline-0158-wifi12.txt`.
+
+### 2026-12-15 - 0159: level 13 reads what the firmware publishes
+
+GitHub has handed out no macOS runner for a day: every hosted job queued
+for `macos-15-intel`, `macos-15`, `macos-26` or `macos-13` sits for 15
+minutes and is cancelled with zero steps, with the annotation "The job
+was not acquired by Runner of type hosted even after multiple attempts".
+0158 is therefore still unbuilt and nothing new can be flashed, so the
+work that does not need a build went ahead: the step after the download,
+level 13, is written and staged on top of 0158.
+
+`0159-dreamlte-pcie-shared-info.patch` (203+/21-) turns `download()`
+into a function that hands back the shared RAM offset the firmware
+leaves in the last word of its TCM (the dump moved out of it), polls
+that word for 5 s - brcmfmac's `BRCMF_PCIE_FW_UP_TIMEOUT` - instead of
+2 s, and adds level 13:
+
+- the shared block, at the offsets `pcie.c` uses: `flags` with the
+  protocol version in the low byte (5..7 expected) at +0, the console
+  at +20, `max_rxbufpost` (16 bits) at +34, `rx_dataoffset` at +36, the
+  host-to-device and device-to-host mailbox data addresses at +40/+44
+  and the ring info at +48; the first 24 words are dumped raw as well,
+  so a layout surprise is visible;
+- the firmware's own console: `brcmf_pcie_bus_console_init()` and
+  `brcmf_pcie_bus_console_read()` replayed - the console block's
+  buffer, size and write index, then the characters from 0 up to the
+  write index, one `IOLog` line per firmware line.  This is the only
+  way the image itself can say why it dies early;
+- the ring info: `ringmem`, the four TCM index pointers, the four host
+  addresses (printed high:low - the 64-bit DMA indexes the firmware is
+  willing to use) and the three maxima.  Read-only: nothing is written
+  back until there is memory to point at;
+- the PCIe2 core's mailbox registers at `0x18003000 + 0x48/0x4C/0x140/
+  0x144` and the CR4's `IOCTL`/`RESET_CTL`/`ST`, so the log shows
+  whether the ARM is still running after it writes the block.
+
+Every read is bounds-checked against `rambase + ramsize`; a pointer
+outside the TCM is reported and not followed.  Level 13 is its own
+boot-arg level, `wifi_pcie=13` (`out/cmdline-0159-wifi13.txt`), which
+runs 10 and 12 first, so one boot gives the download, the release and
+the shared block.
+
+The patch passes `git apply --check` on a staged 0145..0158 tree, but is
+**not built**: there is no runner.  The next successful build carries
+both 0158 and 0159 in one kernel, and the two levels stay separable in
+the log.
