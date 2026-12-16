@@ -2752,3 +2752,49 @@ Also not built, same reason.  What the log will answer on the first boot
 that gets a runner: whether the mask is honoured on this port (a probe
 page address below `0xFFFFFFFF`), and whether the firmware asks for DMA
 indexes at all or keeps them in the TCM.
+
+### 2026-12-16 - 0160 built and on the phone: the RAM base is 0x170000
+
+Run #104 (49889434355, `main` 0a7c6c1) finally got a `macos-15-intel`
+runner and finished in ~25 minutes; the log shows `Applying patch`
+for 0154, 0155, 0156, 0157, 0158, 0159 and 0160, `SweetPCIe.cpp`
+compiled with no errors and `LSE instructions: 1`.  Kernel 17 987 400 B,
+SHA-256 `DA313B72ECBBC8B9B3B627246CB00746E48A2C39014C6859915BC7388333751D`.
+Image `out/BOOT-dream2lte-0160-wifi14-c8-1792m.img`, 17 704 976 B,
+SHA-256 `45B1D911021BCEA19FD66023E182E8E278598045CFCC5D142AB0F036227A96DC`,
+cmdline 511 B ending `wifi_pcie=14`.  Flashed to `sda7`, readback
+matched; booted with no panic (`logs/sweetlog-0160-wifi14.txt`, 7 452
+lines).
+
+What the one boot showed:
+
+* level 10: `CR4 ioctl 00000021 reset 00000000 status 00000000` - the
+  0158 order works, the core is halted, clocked and out of reset, and
+  BAR2 is visible.  The spot map: 13 of 24 writable.  Writable:
+  `0x000000` and every 64 KB step from `0x170000` to `0x2A0000`;
+  not RAM: `0x001000..0x160000` (they hold pre-existing code/data,
+  reads were unchanged) and `0x2C0000..0x2F0000` (all ones), including
+  the old marker `0x2CFFFC`.  So the download stopped at the marker
+  check before writing a single byte;
+* level 13: no shared RAM address (download aborted), nothing read;
+* level 14: no shared RAM address, nothing sized (the probe page is
+  only allocated once the firmware is up).
+
+The writable span `0x170000..0x2BFFFF` is exactly `0x150000` = 1344 KB
+= the TCM size measured at level 8.  The 4361's RAM base inside BAR2 is
+therefore **0x170000** (like the 4377/43752 in mainline chip.c), not
+the 4360 family's `0x180000`; the old base put the marker at
+`0x180000 + 0x150000 - 4 = 0x2CFFFC`, one 64 KB past the end of RAM.
+The marker is at `0x2BFFFC`, the NVRAM at `0x2BE6E9`.  Offset 0 stays
+the writable reset-vector latch upstream's activate() writes.
+
+### 2026-12-16 - 0161: rambase 0x170000, baseline match for the marker
+
+`xnu/patches/0161-dreamlte-pcie-rambase.patch` (25+/13-) changes
+`BRCM_TCM_RAMBASE` to `0x170000`, corrects the comments and makes the
+poll match upstream: after the NVRAM copy the last word of RAM is read
+as the baseline (`sharedram_written`, the NVRAM's tail `0x0a0a313d`),
+and the firmware's shared-RAM address is accepted only when it differs
+from that baseline and lies inside `[rambase, rambase + ramsize)`.
+The spot map stays as a diagnostic.  Same cmdline as 0160
+(`out/cmdline-0161-wifi14.txt` is a copy).  Not built yet.

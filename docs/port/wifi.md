@@ -301,3 +301,13 @@ the BAR sizes before and after.
   flags offer one.  One segment, the whole size, pattern checked before
   use; nothing is sent to the device yet.  `wifi_pcie=14`.  Not built
   (no runner).
+
+- **2026-12-16** - 0160 on the phone: level 10 proved the CR4 order of
+  0158 (halted, clocked, out of reset) and mapped BAR2: the RAM is
+  writable only from `0x170000` to `0x2BFFFF` (1344 KB), while
+  `0x2C0000` and up read all ones, so the old base `0x180000` put the
+  shared-RAM marker at `0x2CFFFC`, outside the RAM.  Patch
+  `xnu/patches/0161-dreamlte-pcie-rambase.patch` sets `BRCM_TCM_RAMBASE`
+  to `0x170000` (marker `0x2BFFFC`, NVRAM `0x2BE6E9`) and polls the
+  marker against the baseline read after the NVRAM copy, as
+  `brcmf_pcie_download_fw_nvram()` does.  `wifi_pcie=14`.

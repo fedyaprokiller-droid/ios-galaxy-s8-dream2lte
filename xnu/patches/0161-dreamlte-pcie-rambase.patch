@@ -1,0 +1,89 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index dd0ca58..e435c45 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * SweetPCIe, patches 0145 to 0160: Exynos 8895 PCIe channel 0, the one
++ * SweetPCIe, patches 0145 to 0161: Exynos 8895 PCIe channel 0, the one
+  * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+@@ -178,7 +178,7 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define BRCM_CR4_BSZ_MASK       0x7F
+ #define BRCM_CR4_BSZ_MULT       8192
+ #define BRCM_CR4_BLK_1K         0x200
+-#define BRCM_TCM_RAMBASE        0x180000      /* where the ARM sees its TCM, a backplane address */
++#define BRCM_TCM_RAMBASE        0x170000      /* the 4361's RAM in the BAR2 window: 0x170000..0x2BFFFF */
+ #define BRCM_FW_SIG             0xB83EF170u   /* bcmdhd_sta.bin_b0's first word: 70 f1 3e b8 */
+ #define BRCM_TCM_SPOTS          8
+ #define BRCM_CR4_WRAP           0x18102000u   /* the CR4's wrapper, from the EROM */
+@@ -1363,10 +1363,10 @@ SweetPCIe::chip(void)
+ 	 * Level 8: the ARM CR4's own size registers, read the way
+ 	 * brcmf_chip_tcm_ramsize() does (chip.c): CAP says how many TCM
+ 	 * banks the A and B groups have, BANKIDX picks one, BANKINFO gives
+-	 * its size.  The TCM itself is mapped into BAR2 at BRCM_TCM_RAMBASE,
+-	 * which is a backplane address (0x180000 on the 4360 family), not an
+-	 * offset inside the 1344 KB the CR4 just reported, so level 9 reads
+-	 * that window with the 3 MB aperture as the bound.
++	 * its size.  The 4361's RAM window inside BAR2 starts at
++	 * BRCM_TCM_RAMBASE (0x170000, found by the level 14 map in 0160), not
++	 * at the 4360 family's 0x180000; level 9 reads the whole 3 MB
++	 * aperture as the bound.
+ 	 */
+ 	uint32_t cr4cap = bp_rd(BRCM_CR4_BASE + BRCM_CR4_CAP);
+ 	uint32_t nab = cr4cap & 0xfu;
+@@ -1460,7 +1460,7 @@ SweetPCIe::download(void)
+ 	uint32_t ioctl = BRCM_CR4_WRAP + BRCM_CR4_IOCTL;
+ 	uint32_t rctl = BRCM_CR4_WRAP + BRCM_CR4_RESET_CTL;
+ 	uint32_t st = BRCM_CR4_WRAP + BRCM_CR4_ST;
+-	uint32_t nvram_at, i;
++	uint32_t nvram_at, sharedram_written, i;
+ 
+ 	IOLog("SWEET PCIE: 10: CR4 ioctl %08x reset %08x status %08x\n",
+ 	    bp_rd(ioctl), bp_rd(rctl), bp_rd(st));
+@@ -1488,11 +1488,12 @@ SweetPCIe::download(void)
+ 	    bp_rd(ioctl), bp_rd(rctl), bp_rd(st));
+ 
+ 	/*
+-	 * The RAM map.  0154 showed that BAR2+0x180000 is writable but the
+-	 * last word of the 1344 KB (BAR2+0x2CFFFC) read back as all ones,
+-	 * so the banks are not one contiguous block at rambase.  Write a
+-	 * distinct word at each spot and read it back before anything is
+-	 * downloaded; "writable" means the word came back unchanged.
++	 * The RAM map.  Level 14 (0160) showed the writable window runs from
++	 * 0x170000 to 0x2BFFFF - exactly the 1344 KB the CR4 reports - while
++	 * 0x2C0000 and up read all ones.  The 4360 family's 0x180000 was
++	 * therefore the wrong base: it put the last word (the firmware's
++	 * shared-RAM marker) at 0x2CFFFC, outside the RAM.  Keep the spot
++	 * map as a diagnostic; "writable" means the word came back unchanged.
+ 	 */
+ 	static const uint32_t pts[] = {
+ 		0x0, 0x1000, 0x80000, 0x100000, 0x140000, 0x150000,
+@@ -1572,6 +1573,16 @@ SweetPCIe::download(void)
+ 	IOLog("SWEET PCIE: 10: %u bytes of NVRAM at %08x\n",
+ 	    (unsigned)sweet_nvram_blob_len, nvram_at);
+ 
++	/*
++	 * The last word of RAM is part of the NVRAM's tail until the
++	 * firmware overwrites it with its shared-RAM address.  Remember
++	 * what is there now: brcmf_pcie_download_fw_nvram() reads the same
++	 * baseline after the NVRAM copy and polls until it changes.
++	 */
++	sharedram_written = REG_RD(fTcm, rambase + ramsize - 4);
++	IOLog("SWEET PCIE: 10: the marker word %08x holds %08x before the release\n",
++	    rambase + ramsize - 4, sharedram_written);
++
+ 	/* the reset vector goes to TCM[0], not to rambase */
+ 	REG_WR(fTcm, 0, BRCM_FW_RSTVEC);
+ 	IODelay(10);
+@@ -1603,7 +1614,8 @@ SweetPCIe::download(void)
+ 	for (i = 0; i < BRCM_FW_UP_POLLS; i++) {
+ 		uint32_t shared = REG_RD(fTcm, rambase + ramsize - 4);
+ 
+-		if (shared != 0 && shared != 0xffffffffu &&
++		if (shared != sharedram_written && shared != 0 &&
++		    shared != 0xffffffffu &&
+ 		    shared >= rambase && shared < rambase + ramsize) {
+ 			IOLog("SWEET PCIE: 10: firmware is up, shared RAM %08x after %u ms\n",
+ 			    shared, i * 50);
