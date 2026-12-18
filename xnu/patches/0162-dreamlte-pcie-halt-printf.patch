@@ -1,0 +1,149 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index e435c45..cae1b60 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * SweetPCIe, patches 0145 to 0161: Exynos 8895 PCIe channel 0, the one
++ * SweetPCIe, patches 0145 to 0162: Exynos 8895 PCIe channel 0, the one
+  * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+@@ -78,6 +78,12 @@
+  *      offers DMA indexes, the index buffer, all allocated through
+  *      IOBufferMemoryDescriptor::inTaskWithPhysicalMask() with
+  *      0xFFFFFFFF, because there is no SMMU on this port.
++ *  15  what the halt left behind: the CR4's low memory (the vectors,
++ *      the fatal branch's target and the format string it passes to
++ *      printf), the firmware's globals with the notify list that
++ *      raised the halt, and the trap frame.  0162 also patches the
++ *      downloaded copy so the firmware's own printf stays allowed and
++ *      the fatal message finally prints.
+  */
+ #include <pexpert/arm64/board_config.h>
+ 
+@@ -190,6 +196,10 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define BRCM_CR4_CLK            0x01
+ #define BRCM_TCM_RAMSIZE        1376256         /* the 4361's TCM, measured at level 8 */
+ #define BRCM_FW_RSTVEC          BRCM_FW_SIG     /* the image's first word is the reset vector */
++#define BRCM_FW_PRINTF_LOCK_AT  0x19fcfa        /* strb r1,[r3]: sets the printf lockout byte */
++#define BRCM_FW_PRINTF_FLAG     0x1fc921        /* what the check in printf at 0x176030 reads */
++#define BRCM_FW_FATAL_FMT       0x175838        /* the word holding the failing branch's format string */
++#define BRCM_FW_NOTIFY_HEAD     0x1fcaf4        /* the notify list the halt came through */
+ 
+ /*
+  * The shared block, as brcmfmac's pcie.c describes it
+@@ -311,6 +321,7 @@ private:
+ 	uint32_t download(void);
+ 	void sharedinfo(uint32_t shared);
+ 	void dma(uint32_t shared);
++	void lowmem(void);
+ 	bool dma_alloc(size_t size, const char *what,
+ 	    IOBufferMemoryDescriptor **buf, uint32_t *low, uint32_t *high,
+ 	    uint32_t *seglen);
+@@ -712,6 +723,14 @@ SweetPCIe::look(int level)
+ 			IOLog("SWEET PCIE: 14: no shared RAM address, nothing to size buffers for\n");
+ 		}
+ 	}
++
++	if (level >= 15) {
++		if (fLinked) {
++			lowmem();
++		} else {
++			IOLog("SWEET PCIE: 15: no link, the low memory is not dumped\n");
++		}
++	}
+ }
+ 
+ /* ---- level 3: the vendor's power-on sequence ---------------------------------- */
+@@ -1561,6 +1580,31 @@ SweetPCIe::download(void)
+ 	IOLog("SWEET PCIE: 10: BAR2+%08x reads %08x after the copy\n",
+ 	    rambase, REG_RD(fTcm, rambase));
+ 
++	/*
++	 * 0162: the firmware locks its own printf out the moment its
++	 * console comes up - "RO region is overwritten. printf not
++	 * allowed" - and the message that explains the halt goes through
++	 * that same printf, so 0161's trap dump left it invisible.  The
++	 * lockout is one instruction, a byte store of 1 into the flag the
++	 * check in printf reads:
++	 *
++	 *   19fcfa: 70 19   strb r1, [r3]      r3 = 1fc921
++	 *
++	 * Nothing else in the image writes that byte, so replacing it
++	 * with a nop (00 bf) in the copy in the TCM keeps the console
++	 * talking for the rest of the run.
++	 */
++	if (BRCM_FW_PRINTF_LOCK_AT >= rambase &&
++	    BRCM_FW_PRINTF_LOCK_AT + 2 <= rambase + sweet_fw_blob_len) {
++		uint32_t off = BRCM_FW_PRINTF_LOCK_AT - rambase;
++
++		((volatile uint8_t *)fTcm)[off] = 0x00;
++		((volatile uint8_t *)fTcm)[off + 1] = 0xbf;
++		IOLog("SWEET PCIE: 10: the printf lockout at %08x is %04x now, the flag byte %08x reads %02x\n",
++		    BRCM_FW_PRINTF_LOCK_AT, REG_RD16(fTcm, off),
++		    BRCM_FW_PRINTF_FLAG, REG_RD8(fTcm, BRCM_FW_PRINTF_FLAG));
++	}
++
+ 	/* the NVRAM at the end of RAM; 6423 bytes, not a multiple of four */
+ 	if (sweet_nvram_blob_len >= ramsize) {
+ 		IOLog("SWEET PCIE: 10: NVRAM %u bytes does not fit, not written\n",
+@@ -1906,6 +1950,58 @@ SweetPCIe::dma(uint32_t shared)
+ 	}
+ }
+ 
++void
++SweetPCIe::lowmem(void)
++{
++	static const struct {
++		uint32_t at;
++		uint32_t words;
++		const char *what;
++	} spots[] = {
++		{ 0x000000, 16, "the exception vectors" },
++		{ 0x03a660, 16, "the fatal branch's target" },
++		{ 0x119f80, 32, "the failing branch's format string" },
++		{ 0x1fca80, 32, "the firmware's globals" },
++		{ 0x2bff30, 52, "the trap frame" },
++	};
++	uint32_t i, j, fmt, node;
++	uint32_t nspots = (uint32_t)(sizeof(spots) / sizeof(spots[0]));
++
++	fmt = REG_RD(fTcm, BRCM_FW_FATAL_FMT);
++	IOLog("SWEET PCIE: 15: the fatal branch's format pointer at %08x is %08x\n",
++	    BRCM_FW_FATAL_FMT, fmt);
++
++	for (i = 0; i < nspots; i++) {
++		IOLog("SWEET PCIE: 15: %s at %08x, %u words\n",
++		    spots[i].what, spots[i].at, spots[i].words);
++		for (j = 0; j < spots[i].words; j += 4) {
++			uint32_t a = spots[i].at + j * 4;
++
++			IOLog("SWEET PCIE: 15: %08x: %08x %08x %08x %08x\n", a,
++			    REG_RD(fTcm, a), REG_RD(fTcm, a + 4),
++			    REG_RD(fTcm, a + 8), REG_RD(fTcm, a + 12));
++		}
++	}
++
++	/* the notify list: next, ?, mask, callback, argument */
++	node = REG_RD(fTcm, BRCM_FW_NOTIFY_HEAD);
++	IOLog("SWEET PCIE: 15: notify list head %08x\n", node);
++	for (i = 0; i < 8; i++) {
++		uint32_t next, mask, cb, arg;
++
++		if (node < BRCM_TCM_RAMBASE ||
++		    node > BRCM_TCM_RAMBASE + BRCM_TCM_RAMSIZE - 0x14)
++			break;
++		next = REG_RD(fTcm, node);
++		mask = REG_RD(fTcm, node + 8);
++		cb = REG_RD(fTcm, node + 12);
++		arg = REG_RD(fTcm, node + 16);
++		IOLog("SWEET PCIE: 15: node %08x: next %08x, mask %08x, callback %08x, argument %08x\n",
++		    node, next, mask, cb, arg);
++		node = next;
++	}
++}
++
+ void
+ SweetPCIe::bringup(void)
+ {
