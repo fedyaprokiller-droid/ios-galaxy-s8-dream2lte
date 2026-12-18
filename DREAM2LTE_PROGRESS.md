@@ -2798,3 +2798,55 @@ and the firmware's shared-RAM address is accepted only when it differs
 from that baseline and lies inside `[rambase, rambase + ramsize)`.
 The spot map stays as a diagnostic.  Same cmdline as 0160
 (`out/cmdline-0161-wifi14.txt` is a copy).  Not built yet.
+
+### 2026-12-17/18 - 0161 boots the firmware; 0162 missed the lock's address
+
+0161 ran on the phone: the 849 156-byte firmware at `0x170000` and the
+6 423-byte NVRAM at `0x2BE6E9` went in, the reset vector at BAR2+0 was
+written, the CR4 was released, and the firmware's own console printed
+`RTE (SDIO-MSG_BUF) 13.38.63 (B0 Network/rsdb) on BCM4361 r3 @
+37.4/160.1/385.0MHz`, `pciemsgbuf0`, `ThreadX v5.6 initialized` and
+`FWID 01-2c4297ff`.  It then raised a notify callback: the `0x1a05fc`
+iterator calls `0x1a16ce` -> `0x175864`, which walks the chip context's
+`0x18`-byte core entries (`+0xe4` count, `+0xe8` array) and calls
+`0x175690`; a nonzero return goes to `0x3a678` (the low-TCM `abort`)
+at `0x1a0610` and the deliberate `str r3,[r3]` halt at `0x19ffe8`.
+The firmware's explanation was suppressed by its own printf lockout,
+whose single `strb r1,[r3]` at `0x19fcfa` sets the flag byte at
+`0x1fc921` that `0x176030` checks.
+
+0162 (`5eaf280`, CI run 50371018181, #106, success) replaced that
+instruction with a NOP in the downloaded copy and added level 15
+(low-memory dumps, notify list, trap frame).  Built kernel 17 987 440 B,
+SHA-256 `DF3B0849291531812CA47210E99DAC3CFDCC83EFB695B8F00D1027594CF95A49`;
+image `out/BOOT-dream2lte-0162-wifi15-c8-1792m.img`, 17 704 976 B,
+SHA-256 `966219B8CB9E689F15C4AA79285E1DEEDF0A4864D64ABD1116F6C404BC1CB130`,
+cmdline 511 B ending `wifi_pcie=15`.  Flashed to `sda7`, readback
+matched; log `logs/sweetlog-0162-wifi15.txt` (3 911 lines).
+
+What that boot showed (`logs/sweetlog-0162-wifi15.txt`):
+
+* level 10 read the patched word at `0x19fcfa` as `f04f`, not the
+  `bf00` NOP.  0162 had indexed `fTcm` with `0x19fcfa - 0x170000 =
+  0x2fcfa`, but `fTcm` is BAR2 itself, so the write landed at
+  BAR2+`0x2fcfa` in low TCM and did not stick; the real instruction
+  ran again and the lock stayed set;
+* the firmware repeated the trap.  Before it, its own error log
+  reported three latched AXI errors: `0x83e` at `0x1000`, `0x135` at
+  `0x18000010`, and `0xfff` at `0x130000` (host diagnostics from the
+  earlier levels are the likely source of the first two);
+* level 15 read the format pointer at `0x175838` = `0x119fbe`, which
+  decodes to `"%s, errlogstatus:%x - Slave Wrapper:%x\n"`; also in the
+  dump were `0x119f86` `"Set Code Failed: coreid:%x, unit:%d,
+  target_coreidx:%d\n"` and `0x119fe6` `"%s: prev errlogstatus:%x, "`.
+  These are the messages `0x175690` prints around a failed core
+  reset, so unlocking printf is what will say which branch fired.
+  The trap frame again ended in `0x19ffe8` via `0x1a0615`;
+* level 14 still sees no host index buffer request from the shared
+  block.
+
+`xnu/patches/0163-dreamlte-pcie-printf-address.patch` (5 037 B, LF)
+fixes the NOP write to use the absolute BAR2 offset `0x19fcfa`, and
+extends level 15 with the strings around `0x119e31` / `0x11a000` and
+the chip context at `0x170e18`: count at `+0xe4`, `0x18`-byte core
+entries at `+0xe8`, all bounds-checked.  Not built yet.

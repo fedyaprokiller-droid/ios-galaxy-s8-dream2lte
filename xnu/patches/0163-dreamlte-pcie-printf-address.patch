@@ -1,0 +1,116 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index cae1b60..22bb5d6 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * SweetPCIe, patches 0145 to 0162: Exynos 8895 PCIe channel 0, the one
++ * SweetPCIe, patches 0145 to 0163: Exynos 8895 PCIe channel 0, the one
+  * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+@@ -81,9 +81,12 @@
+  *  15  what the halt left behind: the CR4's low memory (the vectors,
+  *      the fatal branch's target and the format string it passes to
+  *      printf), the firmware's globals with the notify list that
+- *      raised the halt, and the trap frame.  0162 also patches the
++ *      raised the halt, and the trap frame.  0162 patches the
+  *      downloaded copy so the firmware's own printf stays allowed and
+- *      the fatal message finally prints.
++ *      the fatal message finally prints; 0163 puts that patch at the
++ *      lock instruction's real address in the BAR2 window, adds the
++ *      strings its other branch prints and follows the chip context
++ *      to the core entries whose reset failed.
+  */
+ #include <pexpert/arm64/board_config.h>
+ 
+@@ -200,6 +203,7 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define BRCM_FW_PRINTF_FLAG     0x1fc921        /* what the check in printf at 0x176030 reads */
+ #define BRCM_FW_FATAL_FMT       0x175838        /* the word holding the failing branch's format string */
+ #define BRCM_FW_NOTIFY_HEAD     0x1fcaf4        /* the notify list the halt came through */
++#define BRCM_FW_CHIP_CTX        0x170e18        /* the chip context the notify iterator walks */
+ 
+ /*
+  * The shared block, as brcmfmac's pcie.c describes it
+@@ -1593,15 +1597,20 @@ SweetPCIe::download(void)
+ 	 * Nothing else in the image writes that byte, so replacing it
+ 	 * with a nop (00 bf) in the copy in the TCM keeps the console
+ 	 * talking for the rest of the run.
++	 *
++	 * 0163: fTcm is the BAR2 window itself, so its index is the BAR2
++	 * address - the same number the lock instruction has.  0162
++	 * subtracted rambase and wrote BAR2+0x2fcfa instead, low TCM,
++	 * where the write did not take (the readback was f04f, not the
++	 * nop), and the lock set itself again at 0x19fcfa every boot.
+ 	 */
+ 	if (BRCM_FW_PRINTF_LOCK_AT >= rambase &&
+ 	    BRCM_FW_PRINTF_LOCK_AT + 2 <= rambase + sweet_fw_blob_len) {
+-		uint32_t off = BRCM_FW_PRINTF_LOCK_AT - rambase;
+-
+-		((volatile uint8_t *)fTcm)[off] = 0x00;
+-		((volatile uint8_t *)fTcm)[off + 1] = 0xbf;
++		((volatile uint8_t *)fTcm)[BRCM_FW_PRINTF_LOCK_AT] = 0x00;
++		((volatile uint8_t *)fTcm)[BRCM_FW_PRINTF_LOCK_AT + 1] = 0xbf;
+ 		IOLog("SWEET PCIE: 10: the printf lockout at %08x is %04x now, the flag byte %08x reads %02x\n",
+-		    BRCM_FW_PRINTF_LOCK_AT, REG_RD16(fTcm, off),
++		    BRCM_FW_PRINTF_LOCK_AT,
++		    REG_RD16(fTcm, BRCM_FW_PRINTF_LOCK_AT),
+ 		    BRCM_FW_PRINTF_FLAG, REG_RD8(fTcm, BRCM_FW_PRINTF_FLAG));
+ 	}
+ 
+@@ -1960,11 +1969,13 @@ SweetPCIe::lowmem(void)
+ 	} spots[] = {
+ 		{ 0x000000, 16, "the exception vectors" },
+ 		{ 0x03a660, 16, "the fatal branch's target" },
++		{ 0x119e00, 64, "the strings around the fatal printf's %s" },
+ 		{ 0x119f80, 32, "the failing branch's format string" },
++		{ 0x11a000, 64, "the strings the reset branches print" },
+ 		{ 0x1fca80, 32, "the firmware's globals" },
+ 		{ 0x2bff30, 52, "the trap frame" },
+ 	};
+-	uint32_t i, j, fmt, node;
++	uint32_t i, j, fmt, node, ctx;
+ 	uint32_t nspots = (uint32_t)(sizeof(spots) / sizeof(spots[0]));
+ 
+ 	fmt = REG_RD(fTcm, BRCM_FW_FATAL_FMT);
+@@ -2000,6 +2011,40 @@ SweetPCIe::lowmem(void)
+ 		    node, next, mask, cb, arg);
+ 		node = next;
+ 	}
++
++	/*
++	 * 0163: the context the notify iterator passes to 0x175864.  It
++	 * counts the 0x18-byte core entries at +0xe4/+0xe8; 0x175864
++	 * calls 0x175690 on each entry whose +0xc word is zero and ORs
++	 * the results, so the first nonzero return is what halted at
++	 * 0x1a0610.  Print the entries (and the words 0x175690 reads).
++	 */
++	ctx = REG_RD(fTcm, BRCM_FW_CHIP_CTX);
++	IOLog("SWEET PCIE: 15: chip context at %08x is %08x\n",
++	    BRCM_FW_CHIP_CTX, ctx);
++	if (ctx >= BRCM_TCM_RAMBASE &&
++	    ctx <= BRCM_TCM_RAMBASE + BRCM_TCM_RAMSIZE - 0xec) {
++		uint32_t count = REG_RD(fTcm, ctx + 0xe4);
++		uint32_t list = REG_RD(fTcm, ctx + 0xe8);
++
++		IOLog("SWEET PCIE: 15: core entries count %u at %08x\n",
++		    count, list);
++		if (list >= BRCM_TCM_RAMBASE &&
++		    list <= BRCM_TCM_RAMBASE + BRCM_TCM_RAMSIZE - 0x18) {
++			for (i = 0; i < count && i < 16; i++) {
++				uint32_t e = list + i * 0x18;
++
++				if (e < BRCM_TCM_RAMBASE || e >
++				    BRCM_TCM_RAMBASE + BRCM_TCM_RAMSIZE - 0x18)
++					break;
++				IOLog("SWEET PCIE: 15: core %u at %08x: %08x %08x %08x %08x %08x %08x\n",
++				    i, e, REG_RD(fTcm, e),
++				    REG_RD(fTcm, e + 4), REG_RD(fTcm, e + 8),
++				    REG_RD(fTcm, e + 12), REG_RD(fTcm, e + 16),
++				    REG_RD(fTcm, e + 20));
++			}
++		}
++	}
+ }
+ 
+ void

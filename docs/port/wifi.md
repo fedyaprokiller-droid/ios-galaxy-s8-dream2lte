@@ -311,3 +311,15 @@ the BAR sizes before and after.
   to `0x170000` (marker `0x2BFFFC`, NVRAM `0x2BE6E9`) and polls the
   marker against the baseline read after the NVRAM copy, as
   `brcmf_pcie_download_fw_nvram()` does.  `wifi_pcie=14`.
+
+- **2026-12-17/18** - 0161 booted the BCM4361 firmware to its own
+  console (`RTE ... ThreadX v5.6 initialized`, `FWID 01-2c4297ff`);
+  it then halted through a failed core reset in `0x175690`, with the
+  message hidden by the firmware's printf lock (`0x19fcfa: strb
+  r1,[r3]` -> flag `0x1fc921`, checked at `0x176030`).  0162 NOPed
+  the wrong offset (`fTcm` is BAR2, so the write went to `0x2fcfa`),
+  as the boot log showed (`f04f` readback); the trap repeated, and
+  level 15 decoded the messages at `0x119f86`/`0x119fbe`.  Patch
+  `xnu/patches/0163-dreamlte-pcie-printf-address.patch` writes the
+  NOP at the absolute `0x19fcfa` and extends level 15 with the reset
+  strings and the core-entry list reached from `0x170e18`.
