@@ -2960,3 +2960,62 @@ extends level 15 with:
   the `0x170f78` counter and the `0x1fc6aa` byte after the loop.
 
 Not built yet; waiting for the user's go-ahead.
+
+### 2026-12-19 - 0165 on the phone: the ROM helper returns 0, the errors are our own probes
+
+0165 (`53ef3e7`, CI run 50500583705, #109, success; patch 0165 applied)
+built kernel 17 987 584 B, SHA-256
+`C82668288E295FE27BE1E46C19541F2C28A975619E8879C00C207937AAE3C43B`.
+Image `out/BOOT-dream2lte-0165-wifi15-c8-1792m.img`, 17 704 976 B,
+SHA-256 `66FCF634F0CD6106DC063276A5CAD3964CB524E262346527726066EC8B40D497`,
+payload `89902C469E4E9DC6C866D2256BB353CAEF7257E7ACC08F92BB2B1C2AE14A8FCA`,
+cmdline 511 B ending `wifi_pcie=15`.  Flashed to `sda7`, readback
+matched, booted; log `logs/sweetlog-0165-wifi15.txt` (4 927 lines).
+
+What the 0165 dump showed:
+
+* the ROM helper at `0xec0` is literally `movs r0, #0; bx lr` (bytes
+  `00 20 70 47`), so it always returns 0; `0x170f78` reads 0 and the
+  `0x1fc6aa` byte reads 0;
+* `0x115c5c` is a vector thunk: `ldr r4, [pc, #8]` loads the word at
+  `0x115c68` = `0x00170100`, then jumps to `*(0x170100)`.  The firmware
+  has `0x0019ffdd` there; at `0x19ffdc` it calls `0x39aec`, does the
+  null store `str r3, [r3]` (r3 = 0) at `0x19ffe8` - the trap that was
+  printed - then prints and loops at `0x19fffc`;
+* wrapper registers (the 17-entry list): only three wrappers carry an
+  error log, and at the halt all `+0x908` statuses read 0 - the
+  firmware's own write of 3 to `+0x904` did clear the status, but the
+  log words are sticky:
+  - `18109000` (entry 5, coreid `0x83e`): lo `0x00001000`, hi 0,
+    id `0x00010001`, flags `0x01031200`;
+  - `18112000` (entry 14, coreid `0x135`): lo `0x18000010`, hi 0,
+    id `0x00010001`, flags `0x00001200`;
+  - `1810d000` (entry 16, coreid `0xfff`): lo `0x00130000`, hi 0,
+    id `0x00010001`, flags `0x00031200`.
+  `+0x900` reads `0x390` on the nine wrappers whose entry has `+0xc==0`
+  and 0 on the other eight; `+0x800/+0x804` are 0 everywhere except
+  entry 6's `+0x804` = 1;
+* those three addresses are the holes our own probes touched:
+  `0x18000010` is the chipcommon dump at level 7 (it read
+  `ffffffff`), `0x1000` is the level 10 write test (the write did not
+  take) and the level 9 spot read, and `0x130000` is in the level 9
+  3 MB scan.  A wrapper latches the first fault, so the scan may have
+  left more than these three;
+* so `0x175690` finds the old status, clears it, calls `0xec0` with the
+  old status, gets 0 from the stub and reports the error; `0x175864`
+  ORs the return (nonzero) and `0x1a0610` aborts.  The firmware is
+  right to expect zero status on a clean chip; the errors are ours.
+
+`xnu/patches/0166-dreamlte-pcie-clear-wrapper-errors.patch` (5 282 B,
+LF, SHA-256
+`00CFA1AB9AE2E4DB5CDAAD50BBEB410CFF7C944A181925BB4D8BF09C48679013`)
+adds `SweetPCIe::wraperr(tag, clear)` over the 17 known wrappers and
+calls it at three points: before the level 7 chipcommon dump, after
+the level 9 scan, and just before the CR4 release (with clear = true).
+A wrapper is printed when status or log data is nonzero; with clear,
+a status with bits 0-1 set gets the same clear as `0x175690` (write 3
+to `+0x904`, poll `+0x908` up to 31 times with `IODelay(10)`, print
+the result).  If the firmware then gets past the attach check, the
+level 13 console should show how far it goes.
+
+Not built yet; waiting for the user's go-ahead.

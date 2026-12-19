@@ -1,0 +1,137 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index 40e2537..a16e53f 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * SweetPCIe, patches 0145 to 0165: Exynos 8895 PCIe channel 0, the one
++ * SweetPCIe, patches 0145 to 0166: Exynos 8895 PCIe channel 0, the one
+  * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+@@ -93,6 +93,12 @@
+  *      0x3cf68/0x3d0d4 lookups, the abort handler at 0x115c5c) and the
+  *      registers of every core entry's wrapper (+0x800/+0x804 and the
+  *      error log at +0x900..+0x93c), to see why the AXI errors stay set.
++ *      0166 reads the AXI error log of the 17 wrappers at three points
++ *      (before the level 7 chipcommon dump, after the level 9 scan and
++ *      just before the CR4 is released), and at the last one writes 3 to
++ *      +0x904 and polls +0x908 the way the firmware's own
++ *      0x175690 does, so the errors our own probes latched are gone
++ *      before the firmware checks them.
+  */
+ #include <pexpert/arm64/board_config.h>
+ 
+@@ -332,6 +338,7 @@ private:
+ 	uint32_t download(void);
+ 	void sharedinfo(uint32_t shared);
+ 	void dma(uint32_t shared);
++	void wraperr(const char *tag, bool clear);
+ 	void lowmem(void);
+ 	bool dma_alloc(size_t size, const char *what,
+ 	    IOBufferMemoryDescriptor **buf, uint32_t *low, uint32_t *high,
+@@ -1345,6 +1352,7 @@ SweetPCIe::chip(void)
+ 	win = cfg_rd(BRCM_BAR0_WINDOW_CFG);
+ 	IOLog("SWEET PCIE: 7: the BAR0 window (config %02x) came up as %08x\n",
+ 	    BRCM_BAR0_WINDOW_CFG, win);
++	wraperr("level 7 before chipcommon", false);
+ 
+ 	b2 = ccb_cfg_rd(BRCM_PCIE2_CFG_BAR2);
+ 	IOLog("SWEET PCIE: 7: PCIe2 config %03x (BAR2's config): %08x\n",
+@@ -1466,6 +1474,7 @@ SweetPCIe::chip(void)
+ 		IOLog("SWEET PCIE: 9: no firmware signature in the 3 MB window\n");
+ 	IOLog("SWEET PCIE: 9: done, %u signature(s), TCM %u KB\n", hits,
+ 	    tcm / 1024);
++	wraperr("level 9 after the scan", false);
+ }
+ 
+ /*
+@@ -1662,6 +1671,20 @@ SweetPCIe::download(void)
+ 	IOLog("SWEET PCIE: 10: reset vector %08x at BAR2+0, read back %08x\n",
+ 	    BRCM_FW_RSTVEC, REG_RD(fTcm, 0));
+ 
++	/*
++	 * 0166: every probe that touched a hole in the chip's map (the
++	 * chipcommon dump at +0x10, the level 9 scan, the level 10 write
++	 * test at 0x1000) left a latched AXI error in one of the wrappers.
++	 * The firmware's own attach, 0x175690 (ai_clear_backplane_to_per_core
++	 * in the console), clears the status but aborts anyway when the
++	 * status was nonzero: it calls the ROM helper at 0xec0, which is
++	 * just "movs r0, #0; bx lr" in this mask ROM, and a zero return
++	 * takes 0x175864 -> 0x1a0610 -> 0x3a678 to the fatal trap at
++	 * 0x19ffe8.  Clear the status here, before the CR4 starts, so the
++	 * firmware sees 00 at +0x908 and never enters that branch.
++	 */
++	wraperr("level 10 before the release", true);
++
+ 	/*
+ 	 * brcmf_chip_set_active() for the CR4: activate writes the vector
+ 	 * to TCM[0] (done above), then resetcore(CPUHALT, 0, 0) holds the
+@@ -1979,6 +2002,67 @@ SweetPCIe::dma(uint32_t shared)
+ 	}
+ }
+ 
++/*
++ * 0166: the AXI error log of the wrappers.  The list is the 17 wrapper
++ * bases of the firmware's core table (the 0165 dump at level 15); the
++ * entries the firmware's 0x175864 checks are the nine with entry+0xc==0.
++ * A wrapper with an error has bits 0-1 set at +0x908; writing 3 to
++ * +0x904 and polling +0x908 for up to 31 tries (10 us each) is exactly
++ * what 0x175690 does before it calls the ROM helper.  With clear set,
++ * do that same clear here.  The log data at +0x90c..+0x91c is sticky, so
++ * a wrapper whose status is already clear but whose data is not is
++ * printed and left alone.
++ */
++void
++SweetPCIe::wraperr(const char *tag, bool clear)
++{
++	static const uint32_t wraps[] = {
++		0x18100000, 0x18101000, 0x18102000, 0x18103000,
++		0x18104000, 0x18105000, 0x18106000, 0x18107000,
++		0x18108000, 0x18109000, 0x1810a000, 0x1810b000,
++		0x1810c000, 0x1810d000, 0x18112000, 0x18113000,
++		0x18114000,
++	};
++	uint32_t i, bad = 0, stuck = 0;
++
++	for (i = 0; i < sizeof(wraps) / sizeof(wraps[0]); i++) {
++		uint32_t w = wraps[i];
++		uint32_t st = bp_rd(w + 0x908);
++		uint32_t lo = bp_rd(w + 0x90c);
++		uint32_t hi = bp_rd(w + 0x910);
++		uint32_t id = bp_rd(w + 0x914);
++		uint32_t fl = bp_rd(w + 0x91c);
++		uint32_t n, after;
++
++		if (st == 0 && lo == 0 && hi == 0 && fl == 0)
++			continue;
++		bad++;
++		IOLog("SWEET PCIE: %s: wrap %08x: 900 %08x 904 %08x 908 %08x lo %08x hi %08x id %08x flags %08x\n",
++		    tag, w, bp_rd(w + 0x900), bp_rd(w + 0x904), st,
++		    lo, hi, id, fl);
++		if (!clear || (st & 3) == 0)
++			continue;
++		for (n = 0; n < 31; n++) {
++			bp_wr(w + 0x904, 3);
++			IODelay(10);
++			after = bp_rd(w + 0x908);
++			if ((after & 3) == 0)
++				break;
++		}
++		after = bp_rd(w + 0x908);
++		if ((after & 3) == 0) {
++			IOLog("SWEET PCIE: %s: wrap %08x: status cleared after %u write(s)\n",
++			    tag, w, n + 1);
++		} else {
++			stuck++;
++			IOLog("SWEET PCIE: %s: wrap %08x: status still %08x after 31 writes\n",
++			    tag, w, after);
++		}
++	}
++	IOLog("SWEET PCIE: %s: %u wrapper(s) with an error log, %u stuck\n",
++	    tag, bad, stuck);
++}
++
+ void
+ SweetPCIe::lowmem(void)
+ {

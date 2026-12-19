@@ -347,3 +347,14 @@ the BAR sizes before and after.
   `xnu/patches/0165-dreamlte-pcie-wrapper-regs.patch` dumps the ROM
   code around `0xec0`/`0x115c5c` and the `+0x800/+0x804/+0x900..+0x93f`
   registers of all 17 wrappers at level 15.
+
+- **2026-12-19** - 0165's dump showed the ROM helper at `0xec0` is
+  `movs r0, #0; bx lr`, so any error the firmware finds is fatal; the
+  three latched AXI errors (`lo 0x1000`, `0x18000010`, `0x130000`) are
+  in the address holes our own probes (chipcommon dump, level 9 scan,
+  level 10 write test) touched, and the wrappers had already been
+  cleared (status 0 at the halt; the log words are sticky).  Patch
+  `xnu/patches/0166-dreamlte-pcie-clear-wrapper-errors.patch` prints
+  the wrapper error log at three points and clears it right before the
+  CR4 release, mirroring the firmware's write-3/poll at `+0x904/+0x908`,
+  so the attach check sees a clean `+0x908`.
