@@ -2849,4 +2849,44 @@ What that boot showed (`logs/sweetlog-0162-wifi15.txt`):
 fixes the NOP write to use the absolute BAR2 offset `0x19fcfa`, and
 extends level 15 with the strings around `0x119e31` / `0x11a000` and
 the chip context at `0x170e18`: count at `+0xe4`, `0x18`-byte core
-entries at `+0xe8`, all bounds-checked.  Not built yet.
+entries at `+0xe8`, all bounds-checked.
+
+### 2026-12-19 - 0163 on the phone: the printf lock is set twice
+
+0163 (`318ac78`, CI run 50488071388, #107, success) built kernel
+17 971 160 B, SHA-256
+`E0628FCADF7FDFD0D3B339158EECB88DCE152DE5A2E9FA24C3692A64693D23FB`;
+image `out/BOOT-dream2lte-0163-wifi15-c8-1792m.img`, 17 704 976 B,
+SHA-256 `4BD4EB232A5A4DBF482706097BEE2ECEB2C6D53729CD206BD36CF4D128441D38`,
+cmdline 511 B ending `wifi_pcie=15`.  Flashed to `sda7`, readback
+matched; `adb reboot`; log `logs/sweetlog-0163-wifi15.txt` (5 595
+lines).
+
+What that boot showed:
+
+* level 10 read `0x19fcfa` as `bf00`, so this time the write landed
+  and the firmware's startup console printed in full (`RTE ...`,
+  `ThreadX v5.6 initialized`, `FWID 01-2c4297ff`, ...);
+* the trap at `0x19ffe8` repeated, now with the complete trap dump:
+  the three AXI error messages decoded as `AXI slave error.
+  CoreID: 83e` at `0x1000`, `AXI slave error. CoreID: 135` at
+  `0x18000010`, and `AXI decode error. CoreID: fff` at `0x130000`.
+  The active thread is `wlan_thread` (ID `0x54485244`, entry
+  `0x1a1bbd`) and the stack still ends at `0x1a0615` -> `0x1a1c93`
+  -> `0x1a19e7`;
+* after the pool usage the console still says only `RO region is
+  overwritten. printf not allowed. called from 0019ff8d` and `...
+  0019ffa1`.  Disassembly of the loaded copy shows why: there are
+  **two** `strb r1,[r3]` stores into `0x1fc921`.  0163 patched
+  `0x19fcfa` (inside `0x19fcb0`); the one that runs on every trap is
+  `0x19fc2a`, inside `0x19fbe8`, which the trap printer calls at
+  `0x19ff38` just before the halt routine tries to log;
+* level 15's core list had 17 entries but the loop stopped at 16, so
+  entry 16 was hidden.  Entries 3,5,7,10,12,13,14,15 have `+0xc == 0`
+  and are the ones `0x175864` resets; `+0x10` holds wrapper bases
+  `0x18100000 + ...`.
+
+`xnu/patches/0164-dreamlte-pcie-printf-trap-lock.patch` NOPs both
+`0x19fc2a` and `0x19fcfa`, logs both readbacks, and raises the core
+dump cap to 32 so entry 16 prints.  Not pushed or built yet; waiting
+for the user's go-ahead.

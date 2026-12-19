@@ -323,3 +323,13 @@ the BAR sizes before and after.
   `xnu/patches/0163-dreamlte-pcie-printf-address.patch` writes the
   NOP at the absolute `0x19fcfa` and extends level 15 with the reset
   strings and the core-entry list reached from `0x170e18`.
+
+- **2026-12-19** - 0163 landed the NOP at `0x19fcfa` (readback `bf00`)
+  and the firmware printed its full startup console; the trap dump
+  now shows the AXI errors with CoreIDs `83e`/`135`/`fff` and the
+  `wlan_thread` stack ending at `0x1a0615`.  The fatal message is
+  still blocked because the lock byte `0x1fc921` has two stores:
+  `0x19fc2a` (inside `0x19fbe8`, called by the trap printer at
+  `0x19ff38`) and `0x19fcfa`.  Patch
+  `xnu/patches/0164-dreamlte-pcie-printf-trap-lock.patch` NOPs both
+  and dumps all 17 core entries (the 0163 loop stopped at 16).

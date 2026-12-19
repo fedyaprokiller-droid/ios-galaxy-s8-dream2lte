@@ -1,0 +1,82 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index 22bb5d6..70c820d 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * SweetPCIe, patches 0145 to 0163: Exynos 8895 PCIe channel 0, the one
++ * SweetPCIe, patches 0145 to 0164: Exynos 8895 PCIe channel 0, the one
+  * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+@@ -86,7 +86,9 @@
+  *      the fatal message finally prints; 0163 puts that patch at the
+  *      lock instruction's real address in the BAR2 window, adds the
+  *      strings its other branch prints and follows the chip context
+- *      to the core entries whose reset failed.
++ *      to the core entries whose reset failed.  0164 also patches the
++ *      first of the two lockout stores (0x19fc2a, in the routine the
++ *      trap handler calls at 0x19ff38) and prints all 17 core entries.
+  */
+ #include <pexpert/arm64/board_config.h>
+ 
+@@ -200,6 +202,7 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define BRCM_TCM_RAMSIZE        1376256         /* the 4361's TCM, measured at level 8 */
+ #define BRCM_FW_RSTVEC          BRCM_FW_SIG     /* the image's first word is the reset vector */
+ #define BRCM_FW_PRINTF_LOCK_AT  0x19fcfa        /* strb r1,[r3]: sets the printf lockout byte */
++#define BRCM_FW_PRINTF_LOCK_B   0x19fc2a        /* the other strb r1,[r3]: the trap handler's 0x19fbe8 reaches it */
+ #define BRCM_FW_PRINTF_FLAG     0x1fc921        /* what the check in printf at 0x176030 reads */
+ #define BRCM_FW_FATAL_FMT       0x175838        /* the word holding the failing branch's format string */
+ #define BRCM_FW_NOTIFY_HEAD     0x1fcaf4        /* the notify list the halt came through */
+@@ -1603,16 +1606,29 @@ SweetPCIe::download(void)
+ 	 * subtracted rambase and wrote BAR2+0x2fcfa instead, low TCM,
+ 	 * where the write did not take (the readback was f04f, not the
+ 	 * nop), and the lock set itself again at 0x19fcfa every boot.
++	 *
++	 * 0164: there are two such stores into 0x1fc921, not one.
++	 * 0x19fc2a is in the routine at 0x19fbe8 that the trap handler
++	 * calls at 0x19ff38; it sets the byte before the halt routine
++	 * prints the fatal message.  With only 0x19fcfa nop'ed the trap
++	 * dump still ended in "printf not allowed" from 0x19ff8d.  Nop
++	 * both stores.
+ 	 */
+ 	if (BRCM_FW_PRINTF_LOCK_AT >= rambase &&
+ 	    BRCM_FW_PRINTF_LOCK_AT + 2 <= rambase + sweet_fw_blob_len) {
+ 		((volatile uint8_t *)fTcm)[BRCM_FW_PRINTF_LOCK_AT] = 0x00;
+ 		((volatile uint8_t *)fTcm)[BRCM_FW_PRINTF_LOCK_AT + 1] = 0xbf;
+-		IOLog("SWEET PCIE: 10: the printf lockout at %08x is %04x now, the flag byte %08x reads %02x\n",
+-		    BRCM_FW_PRINTF_LOCK_AT,
+-		    REG_RD16(fTcm, BRCM_FW_PRINTF_LOCK_AT),
+-		    BRCM_FW_PRINTF_FLAG, REG_RD8(fTcm, BRCM_FW_PRINTF_FLAG));
+ 	}
++	if (BRCM_FW_PRINTF_LOCK_B >= rambase &&
++	    BRCM_FW_PRINTF_LOCK_B + 2 <= rambase + sweet_fw_blob_len) {
++		((volatile uint8_t *)fTcm)[BRCM_FW_PRINTF_LOCK_B] = 0x00;
++		((volatile uint8_t *)fTcm)[BRCM_FW_PRINTF_LOCK_B + 1] = 0xbf;
++	}
++	IOLog("SWEET PCIE: 10: the printf lockouts at %08x and %08x read %04x and %04x, the flag byte %08x reads %02x\n",
++	    BRCM_FW_PRINTF_LOCK_AT, BRCM_FW_PRINTF_LOCK_B,
++	    REG_RD16(fTcm, BRCM_FW_PRINTF_LOCK_AT),
++	    REG_RD16(fTcm, BRCM_FW_PRINTF_LOCK_B),
++	    BRCM_FW_PRINTF_FLAG, REG_RD8(fTcm, BRCM_FW_PRINTF_FLAG));
+ 
+ 	/* the NVRAM at the end of RAM; 6423 bytes, not a multiple of four */
+ 	if (sweet_nvram_blob_len >= ramsize) {
+@@ -2018,6 +2034,8 @@ SweetPCIe::lowmem(void)
+ 	 * calls 0x175690 on each entry whose +0xc word is zero and ORs
+ 	 * the results, so the first nonzero return is what halted at
+ 	 * 0x1a0610.  Print the entries (and the words 0x175690 reads).
++	 * 0164 prints all of them: the count is 17 and the 16-entry cap
++	 * hid the last one.
+ 	 */
+ 	ctx = REG_RD(fTcm, BRCM_FW_CHIP_CTX);
+ 	IOLog("SWEET PCIE: 15: chip context at %08x is %08x\n",
+@@ -2031,7 +2049,7 @@ SweetPCIe::lowmem(void)
+ 		    count, list);
+ 		if (list >= BRCM_TCM_RAMBASE &&
+ 		    list <= BRCM_TCM_RAMBASE + BRCM_TCM_RAMSIZE - 0x18) {
+-			for (i = 0; i < count && i < 16; i++) {
++			for (i = 0; i < count && i < 32; i++) {
+ 				uint32_t e = list + i * 0x18;
+ 
+ 				if (e < BRCM_TCM_RAMBASE || e >
