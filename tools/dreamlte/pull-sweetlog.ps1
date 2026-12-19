@@ -1,12 +1,12 @@
 param([Parameter(Mandatory)][string]$Name)
-# Pull the logs of the previous iOS boot from a Galaxy S8/S8+ in TWRP:
+# Pull the logs of the previous iOS boot from a Galaxy S8+ (SM-G955F) in TWRP:
 #  - the kernel's on-disk console ring (last 1025 blocks of USERDATA),
 #    decoded with tools/sweet-log.py -> logs/sweetlog-NAME.txt
 #  - the loader + early kernel text in ramoops pmsg -> logs/pmsg-NAME.txt
 # Usage: tools\dreamlte\pull-sweetlog.ps1 v25
 #
-# dream2lte: USERDATA is sda28 (the S8 doc's sda24 is OMR on this phone), so the
-# partition is resolved through /dev/block/by-name/USERDATA, never by number.
+# dream2lte: USERDATA is sda28, so the partition is resolved through
+# /dev/block/by-name/USERDATA, never by a hard-coded number.
 # The host is Windows: no WSL is assumed; python/python3 is used directly.
 $ErrorActionPreference = 'Continue'
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent

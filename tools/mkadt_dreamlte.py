@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Build the Galaxy S8 (SM-G950F, dreamlte, Exynos 8895) ADT.
+"""Build the Galaxy S8+ (SM-G955F, dream2lte, Exynos 8895) ADT.
 
---device dream2lte builds the Galaxy S8+ (SM-G955F) variant: the same Exynos
-8895 board, with `samsung,dream2lte` added to the matching lists and the
-firmware-version renamed. The kernel node names stay `dreamlte-*` because the
-A5XELTE machine config looks them up by those names (UFS_ADT_NODE,
-SweetFramebuffer's IONameMatch); the Dream2lte values are additive.
+The primary target is the Galaxy S8+ (SM-G955F, dream2lte). --device dreamlte
+builds the base Galaxy S8 (SM-G950F) variant from the same Exynos 8895 schema;
+the two differ only in the matching lists and firmware-version names. The
+kernel node names stay `dreamlte-*` because the A5XELTE machine config looks
+them up by those names (UFS_ADT_NODE, SweetFramebuffer's IONameMatch); the
+dream2lte values are additive.
 
 Starts from the donor schema like tools/mkadt_a5xelte.py and replaces the
-board facts with the S8's (live DT and /proc/iomem read from TWRP):
+board facts with the Exynos 8895 board's (live DT and /proc/iomem read from TWRP):
   - XNU RAM: the 2 GiB bank 0x880000000-0x8ffffffff, free of firmware
     carve-outs (the low banks hold ramoops, sec_debug, modem, abox, TIMA, fb)
   - GIC-400: GICD 0x10201000, GICC 0x10202000; virtual timer PPI 11 = INTID 27
@@ -16,8 +17,8 @@ board facts with the S8's (live DT and /proc/iomem read from TWRP):
   - CPUs: logical 0-3 = Cortex-A53 MPIDR 0x100-0x103 (S-Boot boots 0x100),
     logical 4-7 = Mongoose M2 MPIDR 0-3; cpus=N still selects a prefix
   - S-Boot framebuffer 1440x2960 XRGB8888 at 0xcc000000
-  - no eMMC node: the A5 eMMC driver must not touch S8 MMIO
-The identity stays the donor's iPhone X (D22AP): the S8 has no Home key.
+  - no eMMC node: the A5 eMMC driver must not touch the 8895 MMIO
+The identity stays the donor's iPhone X (D22AP): neither board has a Home key.
 """
 import argparse
 import os
@@ -27,19 +28,22 @@ import adt
 import mkadt
 
 DRAM_BASE = 0x880000000
-# Default 512 MiB, the A5XELTE-proven size. The 2 GiB bank is not fully usable:
-# 2 GiB and 1984 MiB windows reproduce a write_pte_fast unaligned-PTE panic, so
-# 1792 MiB (0x70000000) is the largest 32 MiB-aligned window that ends exactly
-# at the 0x8F000000 trampoline page (the trampoline is then outside managed
-# RAM). --dram-mib selects the size; 2 GiB/1984 MiB tests also need
-# vm_compression_limit=1048576.
-DRAM_SIZE = 0x20000000
+# XNU-managed RAM. The 2 GiB bank is not fully usable: 2 GiB and 1984 MiB
+# windows reproduce a write_pte_fast unaligned-PTE panic, so 1792 MiB
+# (0x70000000) is the largest 32 MiB-aligned window that ends exactly at the
+# 0x8F000000 trampoline page (the trampoline is then outside managed RAM).
+# The S8+ target (dream2lte) defaults to 1792 MiB; the base S8 (dreamlte) keeps
+# the A5XELTE-proven 512 MiB. --dram-mib selects the size; 2 GiB/1984 MiB tests
+# also need vm_compression_limit=1048576.
+DRAM_SIZE_LEGACY = 0x20000000
+DRAM_SIZE_DREAM2LTE = 0x70000000
 FB_PHYS, FB_W, FB_H = 0xcc000000, 1440, 2960
 TIMEBASE = 26000000
 
-# Boards this schema covers. Both are Exynos 8895 with a 1440x2960 panel at
-# the same S-Boot framebuffer, so only the identity strings differ.
-DEVICES = ('dreamlte', 'dream2lte')
+# Boards this schema covers, target first. Both are Exynos 8895 with a
+# 1440x2960 panel at the same S-Boot framebuffer, so only the identity strings
+# differ.
+DEVICES = ('dream2lte', 'dreamlte')
 
 
 def set_prop(node, name, value):
@@ -88,8 +92,10 @@ def cpu_node(logical):
     ]
 
 
-def build(canvas=(FB_W, FB_H), device='dreamlte', dram_size=DRAM_SIZE):
+def build(canvas=(FB_W, FB_H), device='dream2lte', dram_size=None):
     assert device in DEVICES, device
+    if dram_size is None:
+        dram_size = DRAM_SIZE_DREAM2LTE if device == 'dream2lte' else DRAM_SIZE_LEGACY
     root = mkadt.build(seed=os.urandom(64), qemu=True)
     # The kernel's SweetPlatformExpert personality matches 'samsung,a5xelte'
     # (KernelConfigTables.cpp); without it IOKit panics "Unable to find driver
@@ -167,13 +173,14 @@ if __name__ == '__main__':
     parser.add_argument('output', type=Path)
     parser.add_argument('--canvas', default=f'{FB_W}x{FB_H}',
                         help='display size presented to iOS, WxH')
-    parser.add_argument('--device', default='dreamlte', choices=DEVICES,
-                        help='board identity (default: dreamlte, the S8)')
-    parser.add_argument('--dram-mib', type=int, default=DRAM_SIZE >> 20,
-                        help='XNU-managed RAM in MiB (default 512; 2048 needs '
-                             'a capped vm_compression_limit boot-arg)')
+    parser.add_argument('--device', default='dream2lte', choices=DEVICES,
+                        help='board identity (default: dream2lte, the S8+)')
+    parser.add_argument('--dram-mib', type=int, default=None,
+                        help='XNU-managed RAM in MiB (default: 1792 for dream2lte, '
+                             '512 for dreamlte; 2048 needs vm_compression_limit)')
     args = parser.parse_args()
     blob = adt.serialize(build(tuple(int(v) for v in args.canvas.split('x')),
-                               args.device, args.dram_mib << 20))
+                               args.device,
+                               None if args.dram_mib is None else args.dram_mib << 20))
     args.output.write_bytes(blob)
     print(f'{args.output}: {len(blob)} bytes ({args.device})')

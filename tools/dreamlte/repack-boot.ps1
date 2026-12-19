@@ -7,7 +7,7 @@ param(
     [string]$Loader = 'shim\dreamlte\out\Image',
     [int]$AdtShift = 0
 )
-# Repack a Galaxy S8/S8+ (dream2lte) BOOT image on Windows, without WSL:
+# Repack a Galaxy S8+ (SM-G955F, dream2lte) BOOT image on Windows, without WSL:
 # tools\dreamlte\make-boot.sh needs bash, realpath and the cross loader build,
 # but only the payload (kernel + ADT + cmdline) and the boot header change
 # between kernel builds. This script reuses the already-built shim loader.

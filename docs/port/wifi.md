@@ -1,4 +1,4 @@
-# Wi-Fi: BCM4361 on Exynos 8895 (dreamlte)
+# Wi-Fi: BCM4361 on the Galaxy S8+ (SM-G955F, Exynos 8895, `dream2lte`)
 
 Status: plan, written 2026-12-12. Reference: the S9+ port
 (`refs/ios-s9plus-exynos`, G965F / Exynos 9810 / BCM4361), which reports
@@ -13,7 +13,7 @@ Both phones use a **Broadcom BCM4361** FullMAC over **PCIe**:
 - S9+: endpoint `14e4:441f` (also 0x4361/0x4420/0x4421 accepted by the
   reference), PCIe root complex channel 0, one lane, MSI disabled,
   INTx through the RC's latch.
-- S8: the vendor tree carries `drivers/net/wireless/bcmdhd4361/` and the
+- Exynos 8895 boards (S8 and S8+): the vendor tree carries `drivers/net/wireless/bcmdhd4361/` and the
   board DT has `wlan { compatible = "samsung,brcm-wlan"; }` on
   `pcie0@116A0000` - the same chip family and the same bus.
 
@@ -96,7 +96,7 @@ The reference loads firmware in this order: `fw/brcmfmac4361b2-pcie.bin`
 partition at run time** (`hakios_wifi_driver_file()`, `ufs=2`). The MAC
 comes from `wifi_mac` or `fw/mac.info` (Android's `/efs/wifi/.mac.info`).
 
-## 4. What our S8 must supply
+## 4. What our S8+ must supply
 
 - Firmware set from our own phone: mount VENDOR in TWRP and copy
   `/vendor/firmware/*` (bcmdhd4361 names: `fw_bcmdhd*.bin`,
@@ -235,7 +235,7 @@ all in the first bring-up.  (Channel 1, the second slot, has
 ### Coherency is ON in the vendor tree
 
 `pcie0` has `use-cache-coherency = "true"`, and the driver calls
-`enable_cache_cohernecy(pp, 1)` at probe.  So on the S8 the ring
+`enable_cache_cohernecy(pp, 1)` at probe.  So on the S8+ the ring
 descriptors can be coherent from the start; the reference's opt-in
 `wifi_pcie_coherent=1` should become the default, with the same
 `SYSREG_FSYS1 +0x700` bits it sets.

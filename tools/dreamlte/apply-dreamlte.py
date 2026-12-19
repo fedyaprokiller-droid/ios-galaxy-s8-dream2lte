@@ -1,21 +1,22 @@
 #!/usr/bin/env python3
-"""Apply the Galaxy S8 (dreamlte, Exynos 8895) hardware layer to an
+"""Apply the Galaxy S8+ (SM-G955F, dream2lte, Exynos 8895) hardware layer to an
 A5XELTE-patched xnu tree (tools-s8/prep-xnu-tree.sh output).
 
-The A5XELTE machine config and its guards are reused unchanged. What
-differs on the S8 is expressed as A5_* macros in A5XELTE.h, with the A5
-values kept for a non-DREAMLTE build. Every replacement asserts its
-expected match count.
+The primary target is the Galaxy S8+ (dream2lte); the base Galaxy S8 (dreamlte)
+uses the same layer without DREAM2LTE. The A5XELTE machine config and its guards
+are reused unchanged. What differs on Exynos 8895 is expressed as A5_* macros in
+A5XELTE.h, with the A5 values kept for a non-DREAMLTE build. Every replacement
+asserts its expected match count.
 
-Usage: apply-dreamlte.py XNU_TREE [--device dreamlte|dream2lte]
-  --device dream2lte additionally defines DREAM2LTE (Galaxy S8+, SM-G955F):
-  the same Exynos 8895 board, with the 3500 mAh battery and the S8+ identity.
+Usage: apply-dreamlte.py XNU_TREE [--device dream2lte|dreamlte]
+  --device dream2lte (the default) defines DREAM2LTE (Galaxy S8+, SM-G955F):
+  the 3500 mAh battery and the S8+ identity.
 """
 import sys
 from pathlib import Path
 
 argv = list(sys.argv[1:])
-device = 'dreamlte'
+device = 'dream2lte'
 if '--device' in argv:
     i = argv.index('--device')
     device = argv[i + 1]
@@ -44,7 +45,8 @@ edit('pexpert/pexpert/arm64/A5XELTE.h', [(
     '#define A5XELTE_VTIMER_INTID         27\n'
     '\n'
     '/*\n'
-    ' * Samsung Galaxy S8 (SM-G950F, dreamlte, Exynos 8895) build of this port.\n'
+    ' * Samsung Galaxy S8+ (SM-G955F, dream2lte) and Galaxy S8 (SM-G950F,\n'
+    ' * dreamlte) build of this port (Exynos 8895).\n'
     ' * Same Samsung S-Boot handoff, GIC-400, 26 MHz timer and Cortex-A53 boot\n'
     ' * cluster as the A5; the board facts that differ are below.\n'
     ' */\n'

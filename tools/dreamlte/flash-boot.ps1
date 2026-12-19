@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Image
 )
-# Write a Samsung BOOT image (Galaxy S8/S8+ dream2lte) from TWRP over adb and
+# Write a Samsung BOOT image (Galaxy S8+ SM-G955F, dream2lte) from TWRP over adb and
 # verify the readback byte-for-byte.
 #
 # Only by-name/BOOT (sda7) is written. The image must be one of the
