@@ -333,3 +333,17 @@ the BAR sizes before and after.
   `0x19ff38`) and `0x19fcfa`.  Patch
   `xnu/patches/0164-dreamlte-pcie-printf-trap-lock.patch` NOPs both
   and dumps all 17 core entries (the 0163 loop stopped at 16).
+
+- **2026-12-19** - 0164 landed both NOPs (`bf00` at `0x19fcfa` and
+  `0x19fc2a`); the console printed unlocked.  The halt's three AXI
+  errors (`CoreID 0x83e`, `0x135`, `0xfff`, errlog status `5`, `5`,
+  `7`) are printed by `0x175690` when the ROM helper `0xec0` returns
+  0; its return value (2/4) is ORed by `0x175864` and takes `0x1a0610`
+  to the abort at `0x3a678`.  All 17 core entries printed; the nine
+  with `+0xc == 0` are wrappers `0x18108000..0x1810b000`,
+  `0x1810c000`, `0x1810d000`, `0x18112000..0x18114000`.  Level 14's
+  probe page landed above 4 GiB again (`0x883b68000`), so the ring
+  allocation will need another low-memory answer.  Patch
+  `xnu/patches/0165-dreamlte-pcie-wrapper-regs.patch` dumps the ROM
+  code around `0xec0`/`0x115c5c` and the `+0x800/+0x804/+0x900..+0x93f`
+  registers of all 17 wrappers at level 15.

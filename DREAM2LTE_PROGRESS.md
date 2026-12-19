@@ -2890,3 +2890,73 @@ What that boot showed:
 `0x19fc2a` and `0x19fcfa`, logs both readbacks, and raises the core
 dump cap to 32 so entry 16 prints.  Not pushed or built yet; waiting
 for the user's go-ahead.
+
+### 2026-12-19 - 0164 on the phone: the AXI errors print, three wrappers unhandled
+
+0164 (`a5595dc`, CI run 50494580036, #108, success) built kernel
+17 987 544 B, SHA-256
+`6CC8CB881041090D9B54ED1DC623598657166A70DDBF1D664CE2DAD13D2BADCA`;
+image `out/BOOT-dream2lte-0164-wifi15-c8-1792m.img`, 17 704 976 B,
+SHA-256 `BAF915F919DB99D2DFFD25E153EDFF0BDE980C53D115176FA7D5865BF0347C89`,
+payload `AE4CC5FA4500CB13929CC841D28F96E740906BDAA263BF2F8CA7838A27DA6282`,
+cmdline 511 B ending `wifi_pcie=15`.  Flashed to `sda7`, readback
+matched; booted; log `logs/sweetlog-0164-wifi15.txt` (4 071 lines).
+
+What that boot showed:
+
+* level 10 read both patched words `bf00` (`0x19fcfa` and `0x19fc2a`)
+  and the flag byte `0x1fc921` = `00`.  The console buffer (write index
+  2934) decoded completely: no `RO region is overwritten` and no
+  `printf not allowed` line;
+* the trap at `0x19ffe8` repeated with the complete dump; the
+  `wlan_thread` stack still shows `0x1a0615`, the return address of the
+  `bl 0x1a16ce` whose nonzero return takes `bl 0x3a678` at `0x1a0610`;
+* `0x175690` printed three AXI errors and returned nonzero for each:
+  - `AXI slave error`, CoreID `0x83e` (entry 5, wrapper `0x18109000`):
+    errlog lo `0x00001000`, hi `0`, id `0x00010001`,
+    flags `0x01031200`, status `5`;
+  - `AXI slave error`, CoreID `0x135` (entry 14 or 15, wrapper
+    `0x18112000` or `0x18113000`): lo `0x18000010`, hi `0`, id
+    `0x00010001`, flags `0x00001200`, status `5`;
+  - `AXI decode error`, CoreID `0xfff` (entry 16, wrapper
+    `0x1810d000`): lo `0x00130000`, hi `0`, id `0x00010001`,
+    flags `0x00031200`, status `7`.
+  The return values (`2` for slave error, `4` for decode error) are
+  ORed by `0x175864`, so `0x1a060a` returns nonzero and `0x1a0610`
+  takes the abort at `0x3a678` -> `0x115c5c`;
+* the same `0x175690` logic decoded from the loaded copy: it reads the
+  errlog status at wrapper `+0x908`, returns 0 when `status & 3 == 0`,
+  writes `3` to `+0x904` and polls `+0x908` up to 31 times (10 ticks
+  each), then calls `0xec0(ctx, lo, hi, id, status, flags)`.  When
+  `0xec0` returns nonzero it bumps a counter at `0x170f78` and stays
+  silent (returns 0); when `0xec0` returns 0 it prints the matching
+  message and returns 2/1/4.  So for these three wrappers either the
+  clear write did not take or `0xec0` did not claim them;
+* the full 17-entry core list printed: entries with `+0xc == 0` (the
+  only ones `0x175864` passes to `0x175690`) are 3, 5, 7, 10, 12, 13,
+  14, 15, 16 with wrappers `0x18108000`, `0x18109000`, `0x1810a000`,
+  `0x1810b000`, `0x18114000`, `0x1810c000`, `0x18112000`,
+  `0x18113000`, `0x1810d000`.  Entry 16 is coreid `0xfff` at
+  `0x1810d000`; the other six checked wrappers and one of the two
+  `0x135` wrappers stayed silent;
+* level 14's probe page came back at physical `0x883b68000` (same as
+  0161/0163) and was rejected by the 4 GiB check:
+  `inTaskWithPhysicalMask(0xFFFFFFFF)` is not keeping this allocation
+  under 4 GiB on this kernel.  That is a separate problem for the ring
+  buffers, not the cause of the halt.
+
+`xnu/patches/0165-dreamlte-pcie-wrapper-regs.patch` (3 538 B, LF,
+SHA-256 `9E6DC087C9FD5041D16F168D0A6C900E540C32FBF28B953BB3B083F061AA7FDE`)
+extends level 15 with:
+
+* ROM code the fatal path calls: `0x000c80..0x000dff`,
+  `0x000ec0..0x0010bf` (the helper `0xec0` itself),
+  `0x03cf40..0x03d13f` (the `0x3cf58`/`0x3cf68`/`0x3d0d4` lookups),
+  `0x03da40..0x03db3f` (`0x3da94`) and `0x115c00..0x115cff` (the
+  abort handler at `0x115c5c`);
+* for every one of the 17 entries, the wrapper's `+0x000`, `+0x004`,
+  `+0x408`, `+0x800`, `+0x804` and the error-log window
+  `+0x900..+0x93f`, read through `bp_rd` (no writes to the chip), plus
+  the `0x170f78` counter and the `0x1fc6aa` byte after the loop.
+
+Not built yet; waiting for the user's go-ahead.

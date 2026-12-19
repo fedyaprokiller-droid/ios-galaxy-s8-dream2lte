@@ -1,0 +1,83 @@
+diff --git a/iokit/Kernel/arm/SweetPCIe.cpp b/iokit/Kernel/arm/SweetPCIe.cpp
+index 70c820d..40e2537 100644
+--- a/iokit/Kernel/arm/SweetPCIe.cpp
++++ b/iokit/Kernel/arm/SweetPCIe.cpp
+@@ -1,5 +1,5 @@
+ /*
+- * SweetPCIe, patches 0145 to 0164: Exynos 8895 PCIe channel 0, the one
++ * SweetPCIe, patches 0145 to 0165: Exynos 8895 PCIe channel 0, the one
+  * the BCM4361 Wi-Fi sits on (dreamlte/dream2lte).
+  *
+  * Everything here comes from Samsung's own driver for this SoC,
+@@ -89,6 +89,10 @@
+  *      to the core entries whose reset failed.  0164 also patches the
+  *      first of the two lockout stores (0x19fc2a, in the routine the
+  *      trap handler calls at 0x19ff38) and prints all 17 core entries.
++ *      0165 adds the ROM helper code the fatal path calls (0xec0, the
++ *      0x3cf68/0x3d0d4 lookups, the abort handler at 0x115c5c) and the
++ *      registers of every core entry's wrapper (+0x800/+0x804 and the
++ *      error log at +0x900..+0x93c), to see why the AXI errors stay set.
+  */
+ #include <pexpert/arm64/board_config.h>
+ 
+@@ -1984,7 +1988,12 @@ SweetPCIe::lowmem(void)
+ 		const char *what;
+ 	} spots[] = {
+ 		{ 0x000000, 16, "the exception vectors" },
++		{ 0x000c80, 64, "the ROM helper around 0xcd8" },
++		{ 0x000ec0, 128, "the ROM helper at 0xec0" },
+ 		{ 0x03a660, 16, "the fatal branch's target" },
++		{ 0x03cf40, 128, "the ROM helpers 0x3cf58/0x3cf68/0x3d0d4" },
++		{ 0x03da40, 64, "the ROM helper at 0x3da94" },
++		{ 0x115c00, 64, "the abort handler at 0x115c5c" },
+ 		{ 0x119e00, 64, "the strings around the fatal printf's %s" },
+ 		{ 0x119f80, 32, "the failing branch's format string" },
+ 		{ 0x11a000, 64, "the strings the reset branches print" },
+@@ -2051,6 +2060,7 @@ SweetPCIe::lowmem(void)
+ 		    list <= BRCM_TCM_RAMBASE + BRCM_TCM_RAMSIZE - 0x18) {
+ 			for (i = 0; i < count && i < 32; i++) {
+ 				uint32_t e = list + i * 0x18;
++				uint32_t w, k;
+ 
+ 				if (e < BRCM_TCM_RAMBASE || e >
+ 				    BRCM_TCM_RAMBASE + BRCM_TCM_RAMSIZE - 0x18)
+@@ -2060,8 +2070,39 @@ SweetPCIe::lowmem(void)
+ 				    REG_RD(fTcm, e + 4), REG_RD(fTcm, e + 8),
+ 				    REG_RD(fTcm, e + 12), REG_RD(fTcm, e + 16),
+ 				    REG_RD(fTcm, e + 20));
++
++				/*
++				 * 0165: the registers of the entry's wrapper.
++				 * 0x175690 reads the error-log status at
++				 * +0x908, writes 3 to +0x904 and polls 31
++				 * times, then passes the errlog words
++				 * (+0x90c..+0x91c) and the status to the ROM
++				 * helper at 0xec0.  When 0xec0 returns 0 it
++				 * prints the AXI error and returns nonzero,
++				 * which is what halted the firmware at
++				 * 0x1a0610.  Read them all through BAR0's
++				 * backplane window, to see which wrappers still
++				 * carry an error at the halt and how the ones
++				 * that stayed silent differ.
++				 */
++				w = REG_RD(fTcm, e + 0x10);
++				if (w >= 0x18000000u && w < 0x19000000u) {
++					IOLog("SWEET PCIE: 15: wrap %08x: 000 %08x 004 %08x 408 %08x 800 %08x 804 %08x 900 %08x 904 %08x 908 %08x\n",
++					    w, bp_rd(w + 0x000), bp_rd(w + 0x004),
++					    bp_rd(w + 0x408), bp_rd(w + 0x800),
++					    bp_rd(w + 0x804), bp_rd(w + 0x900),
++					    bp_rd(w + 0x904), bp_rd(w + 0x908));
++					for (k = 0x90c; k <= 0x93c; k += 16) {
++						IOLog("SWEET PCIE: 15: wrap %08x +%03x: %08x %08x %08x %08x\n",
++						    w, k, bp_rd(w + k),
++						    bp_rd(w + k + 4), bp_rd(w + k + 8),
++						    bp_rd(w + k + 12));
++					}
++				}
+ 			}
+ 		}
++		IOLog("SWEET PCIE: 15: handled-error counter %08x, reset-failed byte %02x\n",
++		    REG_RD(fTcm, 0x170f78), REG_RD8(fTcm, 0x1fc6aa));
+ 	}
+ }
+ 
